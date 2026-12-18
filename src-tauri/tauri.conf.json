@@ -48,6 +48,9 @@
       "nsis": {
         "languages": ["SimpChinese", "English"],
         "displayLanguageSelector": false
+      },
+      "wix": {
+        "language": "zh-CN"
       }
     },
     "linux": {
