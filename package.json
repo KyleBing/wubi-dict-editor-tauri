@@ -1,0 +1,31 @@
+{
+  "name": "wubi-dict-editor-tauri",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "author": {
+    "name": "KyleBing",
+    "email": "kylebing@163.com"
+  },
+  "description": "五笔码表管理工具（Vue 3 + Rust + Tauri）",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.5.0",
+    "@tauri-apps/plugin-dialog": "^2.2.0",
+    "@tauri-apps/plugin-notification": "^2.2.0",
+    "@tauri-apps/plugin-opener": "^2.2.0",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0",
+    "@vitejs/plugin-vue": "^5.2.3",
+    "vite": "^6.2.0"
+  }
+}

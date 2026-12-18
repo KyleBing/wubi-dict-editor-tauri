@@ -1,0 +1,19 @@
+.radio-list{
+  display: flex;
+  justify-content: flex-start;
+  flex-flow: row wrap;
+  .radio-list-item{
+    color: $text-subtitle;
+    @extend .btn-like;
+    margin-right: 5px;
+    margin-bottom: 5px;
+
+    &.active{
+      font-weight: bold;
+      color: $text-main;
+    }
+    &:hover{
+      font-weight: bold;
+    }
+  }
+}

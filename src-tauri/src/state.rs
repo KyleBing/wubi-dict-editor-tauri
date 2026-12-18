@@ -1,0 +1,1147 @@
+use ahash::{AHashMap, AHashSet};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use std::sync::{Arc, Mutex};
+
+use crate::config::{AppConfig, FileNamePair};
+use crate::dict::{Dict, GroupMeta, Word};
+use crate::dict_map::DictMap;
+use crate::diff::{DiffItem, DiffStore};
+
+#[derive(Debug, Clone)]
+pub enum ViewRef {
+    Header {
+        group_id: u64,
+        group_index: i64,
+        custom_title: Option<String>,
+        count: usize,
+        editable: bool,
+    },
+    Word {
+        group_index: i64,
+        index_in_group: usize,
+        word_id: u64,
+        orig_group: Option<usize>,
+        orig_index: usize,
+        indicator_override: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "rowType", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ViewRowDto {
+    Header {
+        uid: String,
+        group_id: u64,
+        group_index: i64,
+        group_name: String,
+        count: usize,
+        editable: bool,
+    },
+    Word {
+        uid: String,
+        id: u64,
+        group_index: i64,
+        index_in_group: usize,
+        code: String,
+        word: String,
+        priority: String,
+        note: String,
+        indicator: String,
+        selected: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMeta {
+    pub loaded: bool,
+    pub file_name: String,
+    pub file_path: String,
+    pub is_group_mode: bool,
+    pub total_count: usize,
+    pub view_word_count: usize,
+    pub view_row_count: usize,
+    pub selected_count: usize,
+    pub single_selected_id: Option<u64>,
+    pub active_group_index: i64,
+    pub groups: Vec<GroupMeta>,
+    pub header_row_indices: Vec<usize>,
+    pub revision: u64,
+}
+
+#[derive(Debug, Default)]
+pub struct DictSession {
+    pub dict: Option<Dict>,
+    pub view: Vec<ViewRef>,
+    pub view_word_count: usize,
+    pub selection: AHashSet<u64>,
+    pub active_group_index: i64,
+    pub revision: u64,
+    pub last_view_mode: ViewMode,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default)]
+pub enum ViewMode {
+    #[default]
+    All,
+    Search {
+        code: String,
+        word: String,
+        method: String,
+    },
+    Length(usize),
+    Repetition {
+        filter_single: bool,
+        with_all: bool,
+    },
+    SameCodeWithSingle,
+    ErrorPhrase,
+    ErrorSingle,
+}
+
+impl DictSession {
+    pub fn bump(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub fn set_dict(&mut self, dict: Dict, active_group_index: i64) {
+        let clamped = if dict.is_group_mode && active_group_index >= 0 {
+            if dict.groups.is_empty() {
+                -1
+            } else {
+                active_group_index.min((dict.groups.len() - 1) as i64)
+            }
+        } else {
+            -1
+        };
+        self.dict = Some(dict);
+        self.active_group_index = clamped;
+        self.selection.clear();
+        self.last_view_mode = ViewMode::All;
+        self.rebuild_all_view();
+        self.bump();
+    }
+
+    pub fn rebuild_all_view(&mut self) {
+        self.view.clear();
+        self.view_word_count = 0;
+        let Some(dict) = self.dict.as_ref() else { return };
+        if dict.is_group_mode {
+            if self.active_group_index == -1 {
+                for (gi, g) in dict.groups.iter().enumerate() {
+                    self.view.push(ViewRef::Header {
+                        group_id: g.id,
+                        group_index: gi as i64,
+                        custom_title: None,
+                        count: g.dict.len(),
+                        editable: true,
+                    });
+                    for (wi, w) in g.dict.iter().enumerate() {
+                        self.view.push(ViewRef::Word {
+                            group_index: gi as i64,
+                            index_in_group: wi,
+                            word_id: w.id,
+                            orig_group: Some(gi),
+                            orig_index: wi,
+                            indicator_override: None,
+                        });
+                        self.view_word_count += 1;
+                    }
+                }
+            } else {
+                let gi = (self.active_group_index as usize).min(dict.groups.len().saturating_sub(1));
+                if let Some(g) = dict.groups.get(gi) {
+                    self.active_group_index = gi as i64;
+                    self.view.push(ViewRef::Header {
+                        group_id: g.id,
+                        group_index: gi as i64,
+                        custom_title: None,
+                        count: g.dict.len(),
+                        editable: true,
+                    });
+                    for (wi, w) in g.dict.iter().enumerate() {
+                        self.view.push(ViewRef::Word {
+                            group_index: gi as i64,
+                            index_in_group: wi,
+                            word_id: w.id,
+                            orig_group: Some(gi),
+                            orig_index: wi,
+                            indicator_override: None,
+                        });
+                        self.view_word_count += 1;
+                    }
+                }
+            }
+        } else {
+            self.view.reserve(dict.words.len());
+            for (wi, w) in dict.words.iter().enumerate() {
+                self.view.push(ViewRef::Word {
+                    group_index: -1,
+                    index_in_group: wi,
+                    word_id: w.id,
+                    orig_group: None,
+                    orig_index: wi,
+                    indicator_override: None,
+                });
+            }
+            self.view_word_count = dict.words.len();
+        }
+    }
+
+    pub fn apply_search(&mut self, code: &str, word: &str, method: &str) {
+        self.selection.clear();
+        self.active_group_index = -1;
+        if code.is_empty() && word.is_empty() {
+            self.last_view_mode = ViewMode::All;
+            self.rebuild_all_view();
+            self.bump();
+            return;
+        }
+        self.last_view_mode = ViewMode::Search {
+            code: code.to_string(),
+            word: word.to_string(),
+            method: method.to_string(),
+        };
+        self.view.clear();
+        self.view_word_count = 0;
+        let Some(dict) = self.dict.as_ref() else { return };
+
+        let matches = |w: &Word| -> bool {
+            match method {
+                "code" => w.code.contains(code),
+                "phrase" => w.word.contains(word),
+                "both" => w.code.contains(code) && w.word.contains(word),
+                _ => w.code.contains(code) || w.word.contains(word),
+            }
+        };
+
+        if dict.is_group_mode {
+            for (gi, g) in dict.groups.iter().enumerate() {
+                let mut group_hits = Vec::new();
+                for (wi, w) in g.dict.iter().enumerate() {
+                    if matches(w) {
+                        group_hits.push((wi, w.id));
+                    }
+                }
+                if !group_hits.is_empty() {
+                    self.view.push(ViewRef::Header {
+                        group_id: g.id,
+                        group_index: gi as i64,
+                        custom_title: None,
+                        count: group_hits.len(),
+                        editable: true,
+                    });
+                    for (idx, (wi, wid)) in group_hits.into_iter().enumerate() {
+                        self.view.push(ViewRef::Word {
+                            group_index: gi as i64,
+                            index_in_group: idx,
+                            word_id: wid,
+                            orig_group: Some(gi),
+                            orig_index: wi,
+                            indicator_override: None,
+                        });
+                        self.view_word_count += 1;
+                    }
+                }
+            }
+        } else {
+            for (wi, w) in dict.words.iter().enumerate() {
+                if matches(w) {
+                    let idx = self.view_word_count;
+                    self.view.push(ViewRef::Word {
+                        group_index: -1,
+                        index_in_group: idx,
+                        word_id: w.id,
+                        orig_group: None,
+                        orig_index: wi,
+                        indicator_override: None,
+                    });
+                    self.view_word_count += 1;
+                }
+            }
+        }
+        self.bump();
+    }
+
+    pub fn apply_length_filter(&mut self, length: usize) {
+        self.selection.clear();
+        if length == 0 {
+            self.last_view_mode = ViewMode::All;
+            self.rebuild_all_view();
+            self.bump();
+            return;
+        }
+        self.last_view_mode = ViewMode::Length(length);
+        self.view.clear();
+        self.view_word_count = 0;
+        let Some(dict) = self.dict.as_ref() else { return };
+        if !dict.is_group_mode {
+            for (wi, w) in dict.words.iter().enumerate() {
+                let clen = w.word.chars().count();
+                let ok = if length <= 4 { clen == length } else { clen > 4 };
+                if ok {
+                    let idx = self.view_word_count;
+                    self.view.push(ViewRef::Word {
+                        group_index: -1,
+                        index_in_group: idx,
+                        word_id: w.id,
+                        orig_group: None,
+                        orig_index: wi,
+                        indicator_override: None,
+                    });
+                    self.view_word_count += 1;
+                }
+            }
+        }
+        self.bump();
+    }
+
+    pub fn apply_repetition(&mut self, filter_single: bool, with_all: bool) {
+        self.selection.clear();
+        self.active_group_index = -1;
+        self.last_view_mode = ViewMode::Repetition {
+            filter_single,
+            with_all,
+        };
+        self.view.clear();
+        self.view_word_count = 0;
+        let Some(dict) = self.dict.as_ref() else { return };
+
+        // word -> (orig_group, orig_index, word_id, indicator)
+        let mut word_map: AHashMap<&str, (Option<usize>, usize, u64, String)> =
+            AHashMap::with_capacity(dict.count());
+        let mut added_origin: AHashSet<u64> = AHashSet::new();
+        let mut hits: Vec<(Option<usize>, usize, u64, String)> = Vec::new();
+
+        if dict.is_group_mode {
+            for (gi, g) in dict.groups.iter().enumerate() {
+                for (wi, w) in g.dict.iter().enumerate() {
+                    if let Some(first) = word_map.get(w.word.as_str()).cloned() {
+                        let clen = w.word.chars().count();
+                        let ok = if filter_single { clen == 1 } else { clen > 1 };
+                        if ok {
+                            hits.push((Some(gi), wi, w.id, g.group_name.clone()));
+                            if with_all && added_origin.insert(first.2) {
+                                hits.push(first);
+                            }
+                        }
+                    } else {
+                        word_map.insert(w.word.as_str(), (Some(gi), wi, w.id, g.group_name.clone()));
+                    }
+                }
+            }
+        } else {
+            for (wi, w) in dict.words.iter().enumerate() {
+                if let Some(first) = word_map.get(w.word.as_str()).cloned() {
+                    let clen = w.word.chars().count();
+                    let ok = if filter_single { clen == 1 } else { clen > 1 };
+                    if ok {
+                        hits.push((None, wi, w.id, String::new()));
+                        if with_all && added_origin.insert(first.2) {
+                            hits.push(first);
+                        }
+                    }
+                } else {
+                    word_map.insert(w.word.as_str(), (None, wi, w.id, String::new()));
+                }
+            }
+        }
+
+        let get_w = |og: Option<usize>, oi: usize| -> &Word {
+            match og {
+                Some(gi) => &dict.groups[gi].dict[oi],
+                None => &dict.words[oi],
+            }
+        };
+        hits.sort_by(|a, b| {
+            let wa = get_w(a.0, a.1);
+            let wb = get_w(b.0, b.1);
+            wa.word
+                .cmp(&wb.word)
+                .then_with(|| wa.code.cmp(&wb.code))
+                .then_with(|| wa.id.cmp(&wb.id))
+                .then_with(|| wa.priority.cmp(&wb.priority))
+                .then_with(|| wa.note.cmp(&wb.note))
+        });
+        hits.dedup_by_key(|h| h.2);
+
+        if dict.is_group_mode {
+            self.view.push(ViewRef::Header {
+                group_id: 999_999,
+                group_index: 0,
+                custom_title: Some("重复的词条".to_string()),
+                count: hits.len(),
+                editable: false,
+            });
+            for (idx, (og, oi, wid, ind)) in hits.into_iter().enumerate() {
+                self.view.push(ViewRef::Word {
+                    group_index: 0,
+                    index_in_group: idx,
+                    word_id: wid,
+                    orig_group: og,
+                    orig_index: oi,
+                    indicator_override: Some(ind),
+                });
+                self.view_word_count += 1;
+            }
+        } else {
+            for (idx, (og, oi, wid, _)) in hits.into_iter().enumerate() {
+                self.view.push(ViewRef::Word {
+                    group_index: -1,
+                    index_in_group: idx,
+                    word_id: wid,
+                    orig_group: og,
+                    orig_index: oi,
+                    indicator_override: None,
+                });
+                self.view_word_count += 1;
+            }
+        }
+        self.bump();
+    }
+
+    pub fn apply_same_code_with_single(&mut self, mode: &str) {
+        self.selection.clear();
+        self.active_group_index = -1;
+        self.last_view_mode = ViewMode::SameCodeWithSingle;
+        self.view.clear();
+        self.view_word_count = 0;
+        let Some(dict) = self.dict.as_ref() else { return };
+
+        let by_weight = dict.header.contains("sort: by_weight");
+        struct Entry<'a> {
+            code: &'a str,
+            orig_group: Option<usize>,
+            orig_index: usize,
+            word_id: u64,
+            is_single: bool,
+            prio: i64,
+            seq: usize,
+        }
+
+        let mut groups: AHashMap<&str, Vec<Entry<'_>>> = AHashMap::new();
+        let mut seq = 0usize;
+        if dict.is_group_mode {
+            for (gi, g) in dict.groups.iter().enumerate() {
+                for (wi, w) in g.dict.iter().enumerate() {
+                    if w.code.is_empty() {
+                        seq += 1;
+                        continue;
+                    }
+                    groups.entry(w.code.as_str()).or_default().push(Entry {
+                        code: w.code.as_str(),
+                        orig_group: Some(gi),
+                        orig_index: wi,
+                        word_id: w.id,
+                        is_single: w.word.chars().count() == 1,
+                        prio: w.priority.trim().parse::<i64>().unwrap_or(0),
+                        seq,
+                    });
+                    seq += 1;
+                }
+            }
+        } else {
+            for (wi, w) in dict.words.iter().enumerate() {
+                if w.code.is_empty() {
+                    seq += 1;
+                    continue;
+                }
+                groups.entry(w.code.as_str()).or_default().push(Entry {
+                    code: w.code.as_str(),
+                    orig_group: None,
+                    orig_index: wi,
+                    word_id: w.id,
+                    is_single: w.word.chars().count() == 1,
+                    prio: w.priority.trim().parse::<i64>().unwrap_or(0),
+                    seq,
+                });
+                seq += 1;
+            }
+        }
+
+        let mut matched_groups: Vec<(&str, Vec<Entry<'_>>, usize)> = Vec::new();
+        for (code, mut list) in groups {
+            if list.len() < 2 {
+                continue;
+            }
+            if by_weight {
+                list.sort_by(|a, b| b.prio.cmp(&a.prio).then_with(|| a.seq.cmp(&b.seq)));
+            }
+            let first_phrase = list.iter().position(|e| !e.is_single);
+            let first_single = list.iter().position(|e| e.is_single);
+            let last_single = list.iter().rposition(|e| e.is_single);
+
+            let keep = match mode {
+                "any" => true,
+                "singleFirst" => match (first_phrase, last_single) {
+                    (Some(fp), Some(ls)) => ls < fp,
+                    _ => false,
+                },
+                "phraseFirst" => match (first_phrase, last_single) {
+                    (Some(fp), Some(ls)) => fp < ls,
+                    _ => false,
+                },
+                _ => first_single.is_some() && first_phrase.is_some(),
+            };
+            if keep {
+                let _ = first_single;
+                let ls = last_single.unwrap_or(0);
+                matched_groups.push((list[0].code.min(code), list, ls));
+            }
+        }
+
+        matched_groups.sort_unstable_by(|a, b| a.0.cmp(b.0));
+
+        let mut idx = 0usize;
+        for (_, list, last_single_pos) in matched_groups {
+            for (pos, e) in list.into_iter().enumerate() {
+                let indicator = match mode {
+                    "any" => format!("#{}", pos + 1),
+                    "phraseFirst" if !e.is_single && pos < last_single_pos => {
+                        format!("#{} 词↑", pos + 1)
+                    }
+                    _ => {
+                        if e.is_single {
+                            format!("#{} 单", pos + 1)
+                        } else {
+                            format!("#{} 词", pos + 1)
+                        }
+                    }
+                };
+                self.view.push(ViewRef::Word {
+                    group_index: e.orig_group.map(|g| g as i64).unwrap_or(-1),
+                    index_in_group: idx,
+                    word_id: e.word_id,
+                    orig_group: e.orig_group,
+                    orig_index: e.orig_index,
+                    indicator_override: Some(indicator),
+                });
+                idx += 1;
+                self.view_word_count += 1;
+            }
+        }
+        self.bump();
+    }
+
+    pub fn apply_error_words(&mut self, dict_map: &DictMap, single: bool) {
+        self.selection.clear();
+        self.active_group_index = -1;
+        self.last_view_mode = if single {
+            ViewMode::ErrorSingle
+        } else {
+            ViewMode::ErrorPhrase
+        };
+        self.view.clear();
+        self.view_word_count = 0;
+        let Some(dict) = self.dict.as_ref() else { return };
+
+        let mut hits: Vec<(Option<usize>, usize, u64, String)> = Vec::new();
+        let check = |w: &Word| -> bool {
+            let clen = w.word.chars().count();
+            if single {
+                if clen == 1 {
+                    let key = format!("{}-{}", w.word, w.code.len());
+                    return dict_map.decode_word_single(&key) != Some(w.code.as_str());
+                }
+                false
+            } else {
+                if clen > 1 && !w.word.chars().any(|c| c.is_ascii_alphanumeric()) {
+                    return w.code != dict_map.decode_word(&w.word);
+                }
+                false
+            }
+        };
+
+        if dict.is_group_mode {
+            for (gi, g) in dict.groups.iter().enumerate() {
+                for (wi, w) in g.dict.iter().enumerate() {
+                    if check(w) {
+                        hits.push((Some(gi), wi, w.id, g.group_name.clone()));
+                    }
+                }
+            }
+            self.view.push(ViewRef::Header {
+                group_id: 888_888,
+                group_index: 0,
+                custom_title: Some("编码可能错误的词条".to_string()),
+                count: hits.len(),
+                editable: false,
+            });
+            for (idx, (og, oi, wid, ind)) in hits.into_iter().enumerate() {
+                self.view.push(ViewRef::Word {
+                    group_index: 0,
+                    index_in_group: idx,
+                    word_id: wid,
+                    orig_group: og,
+                    orig_index: oi,
+                    indicator_override: Some(ind),
+                });
+                self.view_word_count += 1;
+            }
+        } else {
+            for (wi, w) in dict.words.iter().enumerate() {
+                if check(w) {
+                    hits.push((None, wi, w.id, String::new()));
+                }
+            }
+            for (idx, (og, oi, wid, _)) in hits.into_iter().enumerate() {
+                self.view.push(ViewRef::Word {
+                    group_index: -1,
+                    index_in_group: idx,
+                    word_id: wid,
+                    orig_group: og,
+                    orig_index: oi,
+                    indicator_override: None,
+                });
+                self.view_word_count += 1;
+            }
+        }
+        self.bump();
+    }
+
+    pub fn move_word(&mut self, word_id: u64, direction: &str, switch_priority: bool) -> String {
+        let Some(dict) = self.dict.as_mut() else {
+            return "未载入词库".to_string();
+        };
+        let Some(pos) = self.view.iter().position(|r| matches!(r, ViewRef::Word { word_id: id, .. } if *id == word_id)) else {
+            return String::new();
+        };
+        let target_pos = match direction {
+            "up" => {
+                if pos == 0 {
+                    return "已到顶".to_string();
+                }
+                pos - 1
+            }
+            "down" => {
+                if pos + 1 >= self.view.len() {
+                    return "已到底".to_string();
+                }
+                pos + 1
+            }
+            _ => return String::new(),
+        };
+
+        let (a_og, a_oi) = match &self.view[pos] {
+            ViewRef::Word { orig_group, orig_index, .. } => (*orig_group, *orig_index),
+            _ => return String::new(),
+        };
+        let (b_og, b_oi) = match &self.view[target_pos] {
+            ViewRef::Word { orig_group, orig_index, .. } => (*orig_group, *orig_index),
+            ViewRef::Header { .. } => {
+                return if direction == "up" { "已到顶" } else { "已到底" }.to_string();
+            }
+        };
+
+        if a_og != b_og {
+            return if direction == "up" { "已到顶" } else { "已到底" }.to_string();
+        }
+
+        match a_og {
+            Some(gi) => {
+                dict.groups[gi].dict.swap(a_oi, b_oi);
+                if switch_priority {
+                    let pa = dict.groups[gi].dict[a_oi].priority.clone();
+                    let pb = dict.groups[gi].dict[b_oi].priority.clone();
+                    dict.groups[gi].dict[a_oi].priority = pb;
+                    dict.groups[gi].dict[b_oi].priority = pa;
+                }
+            }
+            None => {
+                dict.words.swap(a_oi, b_oi);
+                if switch_priority {
+                    let pa = dict.words[a_oi].priority.clone();
+                    let pb = dict.words[b_oi].priority.clone();
+                    dict.words[a_oi].priority = pb;
+                    dict.words[b_oi].priority = pa;
+                }
+            }
+        }
+
+        // Update word_id in both ViewRef entries since the underlying Word structs swapped slots
+        let new_a_id = match a_og {
+            Some(gi) => dict.groups[gi].dict[a_oi].id,
+            None => dict.words[a_oi].id,
+        };
+        let new_b_id = match b_og {
+            Some(gi) => dict.groups[gi].dict[b_oi].id,
+            None => dict.words[b_oi].id,
+        };
+        if let ViewRef::Word { word_id: ref mut id, .. } = self.view[pos] {
+            *id = new_a_id;
+        }
+        if let ViewRef::Word { word_id: ref mut id, .. } = self.view[target_pos] {
+            *id = new_b_id;
+        }
+        dict.invalidate_indexes();
+        self.bump();
+        String::new()
+    }
+
+    pub fn select_all(&mut self) {
+        self.selection.clear();
+        for r in &self.view {
+            if let ViewRef::Word { word_id, .. } = r {
+                self.selection.insert(*word_id);
+            }
+        }
+        self.bump();
+    }
+
+    pub fn select_range(&mut self, from_row: usize, to_row: usize) {
+        let (a, b) = if from_row <= to_row {
+            (from_row, to_row)
+        } else {
+            (to_row, from_row)
+        };
+        let end = b.min(self.view.len().saturating_sub(1));
+        for i in a..=end {
+            if let ViewRef::Word { word_id, .. } = &self.view[i] {
+                self.selection.insert(*word_id);
+            }
+        }
+        self.bump();
+    }
+
+    pub fn get_slice(&self, offset: usize, limit: usize) -> Vec<ViewRowDto> {
+        let Some(dict) = self.dict.as_ref() else {
+            return Vec::new();
+        };
+        let start = offset.min(self.view.len());
+        let end = (start + limit).min(self.view.len());
+        let mut out = Vec::with_capacity(end - start);
+        for r in &self.view[start..end] {
+            match r {
+                ViewRef::Header {
+                    group_id,
+                    group_index,
+                    custom_title,
+                    count,
+                    editable,
+                } => {
+                    let group_name = custom_title.clone().unwrap_or_else(|| {
+                        dict.groups
+                            .get(*group_index as usize)
+                            .map(|g| g.group_name.clone())
+                            .unwrap_or_default()
+                    });
+                    out.push(ViewRowDto::Header {
+                        uid: format!("h-{group_id}-{group_index}"),
+                        group_id: *group_id,
+                        group_index: *group_index,
+                        group_name,
+                        count: *count,
+                        editable: *editable,
+                    });
+                }
+                ViewRef::Word {
+                    group_index,
+                    index_in_group,
+                    word_id,
+                    orig_group,
+                    orig_index,
+                    indicator_override,
+                } => {
+                    let w = match orig_group {
+                        Some(gi) => dict.groups.get(*gi).and_then(|g| g.dict.get(*orig_index)),
+                        None => dict.words.get(*orig_index),
+                    };
+                    if let Some(w) = w {
+                        out.push(ViewRowDto::Word {
+                            uid: format!("w-{word_id}"),
+                            id: w.id,
+                            group_index: *group_index,
+                            index_in_group: *index_in_group,
+                            code: w.code.clone(),
+                            word: w.word.clone(),
+                            priority: w.priority.clone(),
+                            note: w.note.clone(),
+                            indicator: indicator_override
+                                .clone()
+                                .unwrap_or_else(|| w.indicator.clone()),
+                            selected: self.selection.contains(&w.id),
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn meta(&self) -> SessionMeta {
+        match self.dict.as_ref() {
+            None => SessionMeta {
+                loaded: false,
+                file_name: String::new(),
+                file_path: String::new(),
+                is_group_mode: false,
+                total_count: 0,
+                view_word_count: 0,
+                view_row_count: 0,
+                selected_count: 0,
+                single_selected_id: None,
+                active_group_index: -1,
+                groups: Vec::new(),
+                header_row_indices: Vec::new(),
+                revision: self.revision,
+            },
+            Some(d) => SessionMeta {
+                loaded: true,
+                file_name: d.file_name.clone(),
+                file_path: d.file_path.clone(),
+                is_group_mode: d.is_group_mode,
+                total_count: d.count(),
+                view_word_count: self.view_word_count,
+                view_row_count: self.view.len(),
+                selected_count: self.selection.len(),
+                single_selected_id: if self.selection.len() == 1 {
+                    self.selection.iter().next().copied()
+                } else {
+                    None
+                },
+                active_group_index: self.active_group_index,
+                groups: if d.is_group_mode {
+                    d.group_metas()
+                } else {
+                    Vec::new()
+                },
+                header_row_indices: if d.is_group_mode && self.view.len() > self.view_word_count {
+                    self.view
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, r)| matches!(r, ViewRef::Header { .. }).then_some(i))
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+                revision: self.revision,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompareRowDto {
+    pub uid: String,
+    pub kind: String, // "onlyLeft" | "onlyRight" | "changed"
+    pub key: String,  // "word\tcode"
+    pub left: Option<DiffItem>,
+    pub right: Option<DiffItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MainCompareMeta {
+    pub active: bool,
+    pub left_name: String,
+    pub left_path: String,
+    pub right_name: String,
+    pub right_path: String,
+    pub right_is_yaml: bool,
+    pub right_format: String,
+    pub right_separator: String,
+    pub skipped_header_lines: usize,
+    pub left_count: usize,
+    pub right_count: usize,
+    pub same_count: usize,
+    pub only_left_count: usize,
+    pub only_right_count: usize,
+    pub changed_count: usize,
+    pub total_diff_count: usize,
+    pub filtered_count: usize,
+    pub filter: String, // "all" | "onlyLeft" | "onlyRight" | "changed"
+    pub query: String,
+    pub left_dirty: bool,
+    pub right_dirty: bool,
+    pub elapsed_ms: u128,
+    pub revision: u64,
+}
+
+#[derive(Debug)]
+pub struct MainCompareState {
+    pub right_dict: Dict,
+    pub right_is_yaml: bool,
+    pub right_format: String,
+    pub right_separator: String,
+    pub right_prefix: String,
+    pub right_suffix: String,
+    pub skipped_header_lines: usize,
+    pub diff: DiffStore,
+    pub filter: String,
+    pub query: String,
+    /// 当 query 非空或 filter == "all"（交错排序）时构建；tag: 0 = changed, 1 = only_local, 2 = only_remote
+    pub filtered: Option<Vec<(u8, usize)>>,
+    pub left_dirty: bool,
+    pub left_ever_modified: bool,
+    pub right_dirty: bool,
+    pub revision: u64,
+}
+
+fn diff_item_matches(item: &DiffItem, q: &str) -> bool {
+    item.word.to_lowercase().contains(q)
+        || item.code.to_lowercase().contains(q)
+        || item.note.to_lowercase().contains(q)
+        || item.group_name.to_lowercase().contains(q)
+}
+
+impl MainCompareState {
+    pub fn new(
+        right_dict: Dict,
+        right_is_yaml: bool,
+        right_format: String,
+        right_separator: String,
+        right_prefix: String,
+        right_suffix: String,
+        skipped_header_lines: usize,
+        diff: DiffStore,
+    ) -> Self {
+        let mut s = Self {
+            right_dict,
+            right_is_yaml,
+            right_format,
+            right_separator,
+            right_prefix,
+            right_suffix,
+            skipped_header_lines,
+            diff,
+            filter: "all".to_string(),
+            query: String::new(),
+            filtered: None,
+            left_dirty: false,
+            left_ever_modified: false,
+            right_dirty: false,
+            revision: 1,
+        };
+        s.rebuild_filtered();
+        s
+    }
+
+    pub fn rebuild_filtered(&mut self) {
+        let q = self.query.trim().to_lowercase();
+        let is_all = self.filter == "all";
+        if q.is_empty() && !is_all {
+            self.filtered = None;
+            return;
+        }
+        let has_q = !q.is_empty();
+        let mut out = Vec::new();
+        let include_changed = is_all || self.filter == "changed";
+        let include_left = is_all || self.filter == "onlyLeft";
+        let include_right = is_all || self.filter == "onlyRight";
+        if include_changed {
+            for (i, p) in self.diff.changed.iter().enumerate() {
+                if !has_q || diff_item_matches(&p.local, &q) || diff_item_matches(&p.remote, &q) {
+                    out.push((0, i));
+                }
+            }
+        }
+        if include_left {
+            for (i, it) in self.diff.only_local.iter().enumerate() {
+                if !has_q || diff_item_matches(it, &q) {
+                    out.push((1, i));
+                }
+            }
+        }
+        if include_right {
+            for (i, it) in self.diff.only_remote.iter().enumerate() {
+                if !has_q || diff_item_matches(it, &q) {
+                    out.push((2, i));
+                }
+            }
+        }
+        if is_all {
+            // 全部差异按 (编码, 词条) 交错排序，使左右两侧同码/相近词条相间排列
+            let diff = &self.diff;
+            let key_of = |tag: u8, idx: usize| -> (&str, &str, u8) {
+                match tag {
+                    0 => {
+                        let p = &diff.changed[idx];
+                        (p.local.code.as_str(), p.local.word.as_str(), 0)
+                    }
+                    1 => {
+                        let it = &diff.only_local[idx];
+                        (it.code.as_str(), it.word.as_str(), 1)
+                    }
+                    _ => {
+                        let it = &diff.only_remote[idx];
+                        (it.code.as_str(), it.word.as_str(), 2)
+                    }
+                }
+            };
+            out.sort_unstable_by(|&(t1, i1), &(t2, i2)| key_of(t1, i1).cmp(&key_of(t2, i2)));
+        }
+        self.filtered = Some(out);
+    }
+
+    pub fn filtered_len(&self) -> usize {
+        if let Some(f) = &self.filtered {
+            return f.len();
+        }
+        match self.filter.as_str() {
+            "changed" => self.diff.changed.len(),
+            "onlyLeft" => self.diff.only_local.len(),
+            "onlyRight" => self.diff.only_remote.len(),
+            _ => self.diff.changed.len() + self.diff.only_local.len() + self.diff.only_remote.len(),
+        }
+    }
+
+    fn row_from_ref(&self, tag: u8, idx: usize) -> Option<CompareRowDto> {
+        match tag {
+            0 => self.diff.changed.get(idx).map(|p| CompareRowDto {
+                uid: format!("c-{}", p.local.key),
+                kind: "changed".to_string(),
+                key: p.local.key.clone(),
+                left: Some(p.local.clone()),
+                right: Some(p.remote.clone()),
+            }),
+            1 => self.diff.only_local.get(idx).map(|it| CompareRowDto {
+                uid: format!("l-{}", it.key),
+                kind: "onlyLeft".to_string(),
+                key: it.key.clone(),
+                left: Some(it.clone()),
+                right: None,
+            }),
+            _ => self.diff.only_remote.get(idx).map(|it| CompareRowDto {
+                uid: format!("r-{}", it.key),
+                kind: "onlyRight".to_string(),
+                key: it.key.clone(),
+                left: None,
+                right: Some(it.clone()),
+            }),
+        }
+    }
+
+    pub fn get_slice(&self, offset: usize, limit: usize) -> Vec<CompareRowDto> {
+        let total = self.filtered_len();
+        let start = offset.min(total);
+        let end = (start + limit).min(total);
+        let mut out = Vec::with_capacity(end - start);
+        if let Some(f) = &self.filtered {
+            for &(tag, idx) in &f[start..end] {
+                if let Some(row) = self.row_from_ref(tag, idx) {
+                    out.push(row);
+                }
+            }
+            return out;
+        }
+        let c_len = self.diff.changed.len();
+        let l_len = self.diff.only_local.len();
+        for pos in start..end {
+            let (tag, idx) = match self.filter.as_str() {
+                "changed" => (0, pos),
+                "onlyLeft" => (1, pos),
+                "onlyRight" => (2, pos),
+                _ => {
+                    if pos < c_len {
+                        (0, pos)
+                    } else if pos < c_len + l_len {
+                        (1, pos - c_len)
+                    } else {
+                        (2, pos - c_len - l_len)
+                    }
+                }
+            };
+            if let Some(row) = self.row_from_ref(tag, idx) {
+                out.push(row);
+            }
+        }
+        out
+    }
+
+    pub fn meta(&self, left: &Dict) -> MainCompareMeta {
+        let total_diff_count =
+            self.diff.changed.len() + self.diff.only_local.len() + self.diff.only_remote.len();
+        MainCompareMeta {
+            active: true,
+            left_name: left.file_name.clone(),
+            left_path: left.file_path.clone(),
+            right_name: self.right_dict.file_name.clone(),
+            right_path: self.right_dict.file_path.clone(),
+            right_is_yaml: self.right_is_yaml,
+            right_format: self.right_format.clone(),
+            right_separator: self.right_separator.clone(),
+            skipped_header_lines: self.skipped_header_lines,
+            left_count: self.diff.local_count,
+            right_count: self.diff.remote_count,
+            same_count: self.diff.same_count,
+            only_left_count: self.diff.only_local.len(),
+            only_right_count: self.diff.only_remote.len(),
+            changed_count: self.diff.changed.len(),
+            total_diff_count,
+            filtered_count: self.filtered_len(),
+            filter: self.filter.clone(),
+            query: self.query.clone(),
+            left_dirty: self.left_dirty,
+            right_dirty: self.right_dirty,
+            elapsed_ms: self.diff.elapsed_ms,
+            revision: self.revision,
+        }
+    }
+}
+
+pub struct InnerState {
+    pub config: AppConfig,
+    pub file_list: Vec<FileNamePair>,
+    pub main_session: DictSession,
+    pub tool_session: DictSession,
+    pub dict_main: Option<Dict>,
+    pub dict_map: DictMap,
+    pub target_dict: Option<Dict>,
+    pub pinyin_dict: Option<Dict>,
+    pub sync_remote_dict: Option<Dict>,
+    pub sync_diff: Option<DiffStore>,
+    pub main_compare: Option<MainCompareState>,
+    pub tool_diff: Option<DiffStore>,
+    pub tool_compare_file: Option<String>,
+    pub pending_sync_base_yaml: Option<String>,
+}
+
+pub struct AppState {
+    pub inner: Arc<Mutex<InnerState>>,
+    pub http: Client,
+}
+
+impl AppState {
+    pub fn new(config: AppConfig, file_list: Vec<FileNamePair>, dict_map: DictMap) -> Self {
+        let http = Client::builder()
+            .user_agent("wubi-dict-editor-tauri/2.0")
+            .build()
+            .unwrap_or_default();
+        Self {
+            inner: Arc::new(Mutex::new(InnerState {
+                config,
+                file_list,
+                main_session: DictSession::default(),
+                tool_session: DictSession::default(),
+                dict_main: None,
+                dict_map,
+                target_dict: None,
+                pinyin_dict: None,
+                sync_remote_dict: None,
+                sync_diff: None,
+                main_compare: None,
+                tool_diff: None,
+                tool_compare_file: None,
+                pending_sync_base_yaml: None,
+            })),
+            http,
+        }
+    }
+
+    pub fn session_mut<'a>(inner: &'a mut InnerState, session: &str) -> &'a mut DictSession {
+        match session {
+            "tool" => &mut inner.tool_session,
+            _ => &mut inner.main_session,
+        }
+    }
+
+    pub fn session_ref<'a>(inner: &'a InnerState, session: &str) -> &'a DictSession {
+        match session {
+            "tool" => &inner.tool_session,
+            _ => &inner.main_session,
+        }
+    }
+}
