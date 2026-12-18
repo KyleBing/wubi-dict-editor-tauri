@@ -687,4 +687,110 @@ mod tests {
             (t1 - t0).as_millis(), (t2 - t1).as_millis(), (t2 - t0).as_millis(),
             diff.only_local.len(), diff.only_remote.len(), diff.changed.len(), diff.same_count);
     }
+
+    #[test]
+    #[ignore]
+    fn bench_core_ops() {
+        use std::time::Instant;
+        let common: Vec<char> = format!(
+            "{}{}{}",
+            crate::common_chars::TOP_500,
+            crate::common_chars::MID_500,
+            crate::common_chars::TAIL_500
+        )
+        .chars()
+        .collect();
+        let letters = b"abcdefghijklmnopqrstuvwxy";
+
+        for &n in &[100_000usize, 800_000usize] {
+            let mut raw = String::with_capacity(n * 24);
+            raw.push_str("---\nname: bench\nsort: by_weight\n...\n");
+            // 写入 1500 个常用单字（含部分重码），确保常用字同码场景真实命中
+            for (i, &ch) in common.iter().enumerate() {
+                raw.push(ch);
+                raw.push('\t');
+                raw.push(letters[i % 25] as char);
+                raw.push(letters[(i / 25) % 25] as char);
+                if i % 3 != 0 {
+                    raw.push(letters[(i * 7) % 25] as char);
+                }
+                raw.push('\t');
+                raw.push_str(&((1500 - i) * 5).to_string());
+                raw.push('\n');
+            }
+            let mut x: u32 = 987654321;
+            let clen = common.len();
+            for i in common.len()..n {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                let r1 = (x as usize) % clen;
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                let r2 = (x as usize) % clen;
+                raw.push(common[i % clen]);
+                raw.push(common[r1]);
+                if i % 2 == 0 {
+                    raw.push(common[r2]);
+                }
+                raw.push('\t');
+                raw.push(letters[i % 25] as char);
+                raw.push(letters[(i / 25) % 25] as char);
+                raw.push(letters[(i * 7) % 25] as char);
+                if i % 20 != 0 {
+                    raw.push(letters[(i * 13) % 25] as char);
+                }
+                raw.push('\t');
+                raw.push_str(&((i % 500) * 10).to_string());
+                raw.push('\n');
+            }
+
+            let t0 = Instant::now();
+            let dict = Dict::parse_yaml(&raw, "bench.dict.yaml", "", false).unwrap();
+            let parse_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+            let mut session = crate::state::DictSession::default();
+            session.set_dict(dict, -1);
+
+            let t0 = Instant::now();
+            let _slice = session.get_slice(n / 2, 200);
+            let slice_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+            let t0 = Instant::now();
+            session.apply_search("abc", "", "code");
+            let search_code_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let search_code_hits = session.view_word_count;
+
+            let t0 = Instant::now();
+            session.apply_search("", "的是", "phrase");
+            let search_word_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let search_word_hits = session.view_word_count;
+
+            let t0 = Instant::now();
+            session.apply_repetition(false, true);
+            let rep_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let rep_hits = session.view_word_count;
+
+            let t0 = Instant::now();
+            session.apply_same_code_filtered_opts("any", None, false);
+            let same_any_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let same_any_hits = session.view_word_count;
+
+            let t0 = Instant::now();
+            session.apply_same_code_filtered_opts("phraseFirst", Some("all"), true);
+            let same_common_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let same_common_hits = session.view_word_count;
+
+            let t0 = Instant::now();
+            session.dict.as_mut().unwrap().sort(-1);
+            let sort_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+            let t0 = Instant::now();
+            let out = session.dict.as_ref().unwrap().serialize_yaml();
+            let ser_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+            println!(
+                "BENCH n={n} bytes={}: parse={parse_ms:.1}ms search_code={search_code_ms:.2}ms({search_code_hits}) search_word={search_word_ms:.2}ms({search_word_hits}) slice200={slice_ms:.3}ms rep={rep_ms:.1}ms({rep_hits}) same_all={same_any_ms:.1}ms({same_any_hits}) same_common1500_no_shorter={same_common_ms:.1}ms({same_common_hits}) sort={sort_ms:.1}ms serialize={ser_ms:.1}ms(out={})",
+                raw.len(),
+                out.len()
+            );
+        }
+    }
 }

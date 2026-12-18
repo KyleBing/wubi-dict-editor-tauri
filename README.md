@@ -8,13 +8,31 @@
 
 > 交流群：[1064664481](https://qm.qq.com/q/diB60IDijm)
 
-## 与旧版 Electron 对比（macOS arm64 实测）
+## 性能与体积（Apple M1 Pro，macOS arm64 实测）
 
-| 指标 | Electron 版 (1.3.13) | Tauri 2 版 (2.0.0) |
-| --- | --- | --- |
-| 安装包（`.dmg`） | 94 MB | **3.97 MiB** |
-| 应用体积（`.app`） | 223 MB | **7.31 MiB** |
-| 2 × 80 万词条解析 + 比对 | 1256 ms | **470 ms**（解析 105 ms + 比对 365 ms） |
+### 与旧版 Electron 对比
+
+| 指标 | Electron 版 (1.3.13) | Tauri 2 版 (2.0.0) | 对比 |
+| --- | --- | --- | --- |
+| 安装包（`.dmg`） | 94 MB | **3.97 MiB** | 缩减约 **96%** |
+| 应用体积（`.app`） | 223 MB | **7.31 MiB** | 缩减约 **97%** |
+| 2 × 80 万词条解析 + 比对 | 1256 ms | **449 ms**（解析 109 ms + 比对 340 ms） | 提速约 **2.8×** |
+
+### 核心操作耗时（Rust Release 基准）
+
+测试环境：Apple M1 Pro（macOS arm64），`cargo test --release`，合成 YAML 码表（含 1500 个常用单字及 2–3 字词组；10 万条约 1.73 MiB，80 万条约 13.9 MiB，编码含大量重码）。
+
+| 操作 | 10 万词条 | 80 万词条 | 说明 |
+| --- | ---: | ---: | --- |
+| YAML 解析 | **7.3 ms** | **50.7 ms** | 单次 `Dict::parse_yaml` |
+| YAML 序列化 | **2.2 ms** | **25.9 ms** | `Dict::serialize_yaml` |
+| 虚拟列表分页切片 | **0.06 ms** | **0.04 ms** | 中段取 200 行 `get_slice` |
+| 词条检索（全表扫描） | **0.95 ms** | **7.9 ms** | `apply_search`（词条匹配） |
+| 编码检索（全表扫描） | **1.2 ms** | **11.3 ms** | `apply_search`（编码匹配） |
+| 常用 1500 字同码排查 | **6.6 ms** | **72.3 ms** | 词在前 + 仅看无更短前置（80 万条命中 19,267 条） |
+| 编码全部重码 | **11.8 ms** | **96.6 ms** | 高重码压力（80 万条命中 799,300 条） |
+| 全表排序 | **10.8 ms** | **127.8 ms** | `Dict::sort` |
+| 词条查重 | **5.0 ms** | **257.3 ms** | 80 万条命中 304,503 条 |
 
 > 所有词库、索引、视图切片、选区与差集均常驻 **Rust 内存**，重计算在后台线程池（`tokio::task::spawn_blocking`）执行；前端仅通过自定义虚拟滚动按视口拉取分页数据（200 行/页），并对超大列表做滚动高度缩放以避免 WKWebView 高度截断。
 
@@ -117,6 +135,9 @@ cargo test --lib
 
 # 运行 2 × 80 万词条解析与比对基准测试（Release 优化）
 cargo test --release --lib bench_800k_compare -- --ignored --nocapture
+
+# 运行 10 万 / 80 万词条核心操作基准测试（Release 优化）
+cargo test --release --lib bench_core_ops -- --ignored --nocapture
 ```
 
 ## 目录结构
