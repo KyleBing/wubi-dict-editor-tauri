@@ -274,11 +274,11 @@
                 <div v-if="item.priority" title="权重" class="priority">{{ item.priority }}</div>
                 <div class="id">{{ rowIndex + 1 }}</div>
                 <div class="id">{{ item.id }}</div>
-                <div class="operation">
-                  <div class="up" @click.stop="moveWord(item.id, 'up')"><img :src="iconUp" alt="move up" /></div>
-                  <div class="down" @click.stop="moveWord(item.id, 'down')"><img :src="iconDown" alt="move down" /></div>
-                  <div class="down" @click.stop="wordEditing = { ...item }"><img :src="iconEdit" alt="edit" /></div>
-                  <div class="down" @click.stop="deleteSingleWord(item.id)"><img :src="iconDelete" alt="delete" /></div>
+                <div v-if="showWordOperations" class="operation">
+                  <div v-if="wordOps.moveUpDown" class="up" @click.stop="moveWord(item.id, 'up')" title="上移"><img :src="iconUp" alt="move up" /></div>
+                  <div v-if="wordOps.moveUpDown" class="down" @click.stop="moveWord(item.id, 'down')" title="下移"><img :src="iconDown" alt="move down" /></div>
+                  <div v-if="wordOps.edit" class="down" @click.stop="wordEditing = { ...item }" title="编辑"><img :src="iconEdit" alt="edit" /></div>
+                  <div v-if="wordOps.delete" class="down" @click.stop="deleteSingleWord(item.id)" title="删除"><img :src="iconDelete" alt="delete" /></div>
                 </div>
               </div>
             </template>
@@ -315,7 +315,7 @@ import DiffModal from '../../components/DiffModal.vue'
 import { applyAppearance, getListItemMetrics, systemPrefersDark } from '../../utils/appearance'
 import { useTips } from '../../utils/useTips'
 import { emptySessionMeta, parseErrorMessage, shakeDomFocus } from '../../utils/helpers'
-import { DEFAULT_CONFIG } from '../../utils/constants'
+import { DEFAULT_CONFIG, DEFAULT_WORD_OPERATIONS } from '../../utils/constants'
 
 const { tipDisplayText, showTip, setProgressTip, clearProgressTip, clearTips } = useTips()
 
@@ -341,6 +341,8 @@ const filterCharacterLengthArray = [
 
 const config = ref({ ...DEFAULT_CONFIG })
 const listItemHeight = computed(() => getListItemMetrics(config.value.fontSize).itemHeight)
+const wordOps = computed(() => ({ ...DEFAULT_WORD_OPERATIONS, ...(config.value.wordOperations || {}) }))
+const showWordOperations = computed(() => wordOps.value.moveUpDown || wordOps.value.edit || wordOps.value.delete)
 const isSysDark = ref(systemPrefersDark())
 const meta = ref(emptySessionMeta())
 const heightContent = ref(window.innerHeight - 74)

@@ -28,6 +28,30 @@ pub struct FileNamePair {
     pub path: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WordOperationVisibility {
+    #[serde(default = "default_true")]
+    pub move_up_down: bool,
+    #[serde(default = "default_true")]
+    pub swap_priority: bool,
+    #[serde(default = "default_true")]
+    pub edit: bool,
+    #[serde(default = "default_true")]
+    pub delete: bool,
+}
+
+impl Default for WordOperationVisibility {
+    fn default() -> Self {
+        Self {
+            move_up_down: true,
+            swap_priority: true,
+            edit: true,
+            delete: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -59,6 +83,8 @@ pub struct AppConfig {
     pub theme: String,
     #[serde(default = "default_font_size")]
     pub font_size: i32,
+    #[serde(default)]
+    pub word_operations: WordOperationVisibility,
     #[serde(default)]
     pub has_set_dict_map: bool,
     #[serde(default = "default_true")]
@@ -123,6 +149,7 @@ impl Default for AppConfig {
             chosen_group_index: -1,
             theme: default_theme(),
             font_size: 13,
+            word_operations: WordOperationVisibility::default(),
             has_set_dict_map: false,
             is_tool_panel_showing: true,
             file_name_list: Vec::new(),

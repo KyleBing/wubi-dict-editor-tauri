@@ -315,6 +315,28 @@
             </div>
           </div>
         </section>
+
+        <section>
+          <div class="section-title">
+            <h3>词条快捷操作</h3>
+            <div class="desc">点击卡片切换词条行右侧快捷操作按钮的显示状态，全部关闭后不占用列宽</div>
+          </div>
+          <div class="section-content">
+            <div class="word-op-grid">
+              <label
+                v-for="item in wordOpItems"
+                :key="item.key"
+                :class="['word-op-card', { active: config.wordOperations[item.key] }]"
+              >
+                <input type="checkbox" v-model="config.wordOperations[item.key]" />
+                <span class="word-op-icons">
+                  <img v-for="(src, idx) in item.icons" :key="idx" :src="src" :alt="item.label" />
+                </span>
+                <span class="word-op-label">{{ item.label }}</span>
+              </label>
+            </div>
+          </div>
+        </section>
       </template>
 
       <!-- 同步 -->
@@ -429,6 +451,71 @@
         </section>
       </template>
 
+      <!-- 关于 -->
+      <template v-if="activeCategory === 'about'">
+        <section>
+          <div class="about-hero">
+            <img class="about-icon" src="/assets/img/appIcon/appIcon.png" alt="五笔码表助手" />
+            <div class="about-hero-text">
+              <h2>五笔码表助手</h2>
+              <div class="about-version">
+                版本 v{{ appVersion }}<span v-if="tauriVersion"> · Tauri {{ tauriVersion }}</span> · Rust + Vue 3
+              </div>
+              <div class="about-desc">用于管理 Rime 五笔词库的跨平台桌面工具，主要服务于 rime-wubi86-jidian 方案。</div>
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <div class="section-title">
+            <h3>基本信息</h3>
+          </div>
+          <div class="section-content">
+            <div class="about-list">
+              <div class="about-row">
+                <span class="about-key">作者</span>
+                <span class="about-val">KyleBing（<a href="#" @click.prevent="openExternal('mailto:kylebing@163.com')">kylebing@163.com</a>）</span>
+              </div>
+              <div class="about-row">
+                <span class="about-key">应用标识</span>
+                <span class="about-val about-mono">cn.kylebing.wubi-dict-editor</span>
+              </div>
+              <div class="about-row">
+                <span class="about-key">开源协议</span>
+                <span class="about-val"><a href="#" @click.prevent="openExternal('https://www.gnu.org/licenses/gpl-3.0.html')">GNU GPL v3.0</a></span>
+              </div>
+              <div class="about-row">
+                <span class="about-key">交流群（QQ）</span>
+                <span class="about-val about-mono">1064664481</span>
+              </div>
+              <div class="about-row">
+                <span class="about-key">配置目录</span>
+                <span class="about-val">
+                  <span class="about-mono">~/wubi-dict-editor/</span>
+                  <span class="btn btn-primary btn-sm ml-2" @click="openConfigFolder">打开目录</span>
+                </span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <div class="section-title">
+            <h3>相关链接</h3>
+          </div>
+          <div class="section-content">
+            <div class="about-list">
+              <div class="about-row" v-for="link in aboutLinks" :key="link.url">
+                <span class="about-key">{{ link.label }}</span>
+                <span class="about-val">
+                  <a href="#" @click.prevent="openExternal(link.url)">{{ link.url }}</a>
+                </span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </template>
+
       <div class="login-tip mt-2" v-if="loginTip && activeCategory !== 'sync'">{{ loginTip }}</div>
     </div>
 </template>
@@ -437,11 +524,12 @@
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { getTauriVersion, getVersion } from '@tauri-apps/api/app'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { openUrl } from '@tauri-apps/plugin-opener'
-import { applyAppearance, normalizeFontSize } from '../../utils/appearance'
+import { applyAppearance, normalizeFontSize, systemPrefersDark } from '../../utils/appearance'
 import { parseErrorMessage } from '../../utils/helpers'
-import { DEFAULT_CONFIG, PAID_NOTE, migrateBaseURL, registerApplyHref, registerHref } from '../../utils/constants'
+import { DEFAULT_CONFIG, DEFAULT_WORD_OPERATIONS, PAID_NOTE, migrateBaseURL, registerApplyHref, registerHref } from '../../utils/constants'
 
 const categories = [
   { id: 'dict', label: '码表' },
@@ -449,12 +537,58 @@ const categories = [
   { id: 'behavior', label: '操作' },
   { id: 'appearance', label: '外观' },
   { id: 'sync', label: '同步' },
+  { id: 'about', label: '关于' },
+]
+const aboutLinks = [
+  { label: 'GitHub 仓库', url: 'https://github.com/KyleBing/wubi-dict-editor-tauri' },
+  { label: '问题反馈', url: 'https://github.com/KyleBing/wubi-dict-editor-tauri/issues' },
+  { label: '五笔方案仓库', url: 'https://github.com/KyleBing/rime-wubi86-jidian' },
+  { label: '旧版 Electron 仓库', url: 'https://github.com/KyleBing/wubi-dict-editor' },
+  { label: '说明站', url: 'https://kylebing.cn/wubi/' },
+  { label: '在线管理后台', url: 'https://kylebing.cn/wubi/manager/' },
 ]
 const fontSizeOptions = [12, 13, 14, 15, 16]
 
+function resolveCategory(tab) {
+  return categories.some(c => c.id === tab) ? tab : 'dict'
+}
+
 const config = ref(JSON.parse(JSON.stringify(DEFAULT_CONFIG)))
 const configLoaded = ref(false)
-const activeCategory = ref('dict')
+const activeCategory = ref(resolveCategory(new URLSearchParams(window.location.search).get('tab')))
+const appVersion = ref('2.0.0')
+const tauriVersion = ref('')
+const isSysDark = ref(systemPrefersDark())
+const isDarkTheme = computed(() => {
+  if (config.value.theme === 'black') return true
+  if (config.value.theme === 'white') return false
+  return isSysDark.value
+})
+const wordOpItems = computed(() => {
+  const dark = isDarkTheme.value
+  return [
+    {
+      key: 'moveUpDown',
+      label: '上移 / 下移',
+      icons: [dark ? '/assets/img/up_white.svg' : '/assets/img/up.svg', dark ? '/assets/img/down_white.svg' : '/assets/img/down.svg'],
+    },
+    {
+      key: 'swapPriority',
+      label: '调换权重',
+      icons: [dark ? '/assets/img/up_white.svg' : '/assets/img/up_alt.svg', dark ? '/assets/img/down_white.svg' : '/assets/img/down_alt.svg'],
+    },
+    {
+      key: 'edit',
+      label: '编辑',
+      icons: [dark ? '/assets/img/edit_white.svg' : '/assets/img/edit.svg'],
+    },
+    {
+      key: 'delete',
+      label: '删除',
+      icons: [dark ? '/assets/img/delete_white.svg' : '/assets/img/delete.svg'],
+    },
+  ]
+})
 const shortcutHomes = ref({ rime: '', meifeng: '', platform: 'darwin' })
 const resolvedRimeExecDir = ref('')
 
@@ -466,6 +600,9 @@ const loginTip = ref('')
 const emailConfirm = ref(null)
 let tipTimer = null
 let unlistenConfig = null
+let unlistenCategory = null
+let mediaQuery = null
+let onMediaChange = null
 let ignoreNextSave = false
 
 const applyHref = computed(() => registerApplyHref(config.value.baseURL))
@@ -483,6 +620,12 @@ function showTip(message, duration = 3000) {
 
 function openExternal(url) {
   openUrl(url).catch(() => {})
+}
+
+function openConfigFolder() {
+  invoke('open_folder', { kind: 'config' }).catch((err) => {
+    showTip(parseErrorMessage(err, '打开目录失败'))
+  })
 }
 
 function normalizePath(p) {
@@ -749,11 +892,23 @@ watch(
 )
 
 onMounted(async () => {
+  if (window.matchMedia) {
+    mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
+    onMediaChange = (e) => { isSysDark.value = e.matches }
+    isSysDark.value = mediaQuery.matches
+    mediaQuery.addEventListener('change', onMediaChange)
+  }
+  getVersion().then(v => { if (v) appVersion.value = v }).catch(() => {})
+  getTauriVersion().then(v => { if (v) tauriVersion.value = v }).catch(() => {})
   shortcutHomes.value = await invoke('get_shortcut_homes_cmd')
   const loaded = await invoke('get_config')
   loaded.baseURL = migrateBaseURL(loaded.baseURL)
   loaded.fontSize = normalizeFontSize(loaded.fontSize)
-  config.value = { ...JSON.parse(JSON.stringify(DEFAULT_CONFIG)), ...loaded }
+  config.value = {
+    ...JSON.parse(JSON.stringify(DEFAULT_CONFIG)),
+    ...loaded,
+    wordOperations: { ...DEFAULT_WORD_OPERATIONS, ...(loaded.wordOperations || {}) },
+  }
   applyAppearance(config.value)
   if (config.value.userInfo) {
     loginForm.email = config.value.userInfo.email || ''
@@ -771,13 +926,22 @@ onMounted(async () => {
 
   unlistenConfig = await listen('config-updated', (e) => {
     ignoreNextSave = true
-    config.value = { ...JSON.parse(JSON.stringify(DEFAULT_CONFIG)), ...e.payload }
+    config.value = {
+      ...JSON.parse(JSON.stringify(DEFAULT_CONFIG)),
+      ...e.payload,
+      wordOperations: { ...DEFAULT_WORD_OPERATIONS, ...(e.payload?.wordOperations || {}) },
+    }
     applyAppearance(config.value)
+  })
+  unlistenCategory = await listen('config-set-category', (e) => {
+    activeCategory.value = resolveCategory(e.payload)
   })
 })
 
 onBeforeUnmount(() => {
   if (tipTimer) clearTimeout(tipTimer)
+  if (mediaQuery && onMediaChange) mediaQuery.removeEventListener('change', onMediaChange)
   unlistenConfig?.()
+  unlistenCategory?.()
 })
 </script>

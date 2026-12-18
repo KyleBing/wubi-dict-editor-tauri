@@ -1,0 +1,308 @@
+# 推送 v* 标签时自动构建 macOS (arm64/x64)、Windows (x64)、Linux (x64) 并发布 GitHub Release。
+# 手动触发（workflow_dispatch）仅构建并上传 Actions 产物，不发布 Release。
+#
+# 更新说明：优先读取 CHANGELOG.md 中对应 `## v<version>` 段落；未写时自动回退为 GitHub 生成的更新日志。
+#
+# 可选 macOS 签名/公证 Secrets（与 wubi86-rime-ime-macos 同名；未配置时自动打未签名/ad-hoc 包）：
+#   MACOS_CERT_P12        Developer ID Application 证书的 base64（必须包含私钥）
+#   MACOS_CERT_PASSWORD   导出 p12 时设置的密码
+#   APPLE_TEAM_ID         团队 ID（默认 4J6QFDHMK2）
+#   APPLE_ID              公证用 Apple ID（可选，配置后自动公证并 staple DMG）
+#   APPLE_APP_PASSWORD    Apple ID 的 App 专用密码（可选）
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check-version:
+    name: Check version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read and verify version
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAURI_VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          PKG_VER=$(node -p "require('./package.json').version")
+          CARGO_VER=$(awk -F'"' '/^version *= *"/ { print $2; exit }' src-tauri/Cargo.toml)
+          echo "tauri.conf.json=$TAURI_VER package.json=$PKG_VER Cargo.toml=$CARGO_VER ref=$GITHUB_REF_NAME"
+          if [ "$TAURI_VER" != "$PKG_VER" ] || [ "$TAURI_VER" != "$CARGO_VER" ]; then
+            echo "::error::版本号不一致：tauri.conf.json=$TAURI_VER, package.json=$PKG_VER, Cargo.toml=$CARGO_VER"
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]] && [ "$GITHUB_REF_NAME" != "v$TAURI_VER" ]; then
+            echo "::error::标签 $GITHUB_REF_NAME 与版本号 v$TAURI_VER 不一致，请先更新版本号再打标签"
+            exit 1
+          fi
+          echo "version=$TAURI_VER" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: ${{ matrix.name }}
+    needs: check-version
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-15
+            platform: macos
+            arch: arm64
+            target: aarch64-apple-darwin
+            bundles: dmg
+          - name: macOS x64
+            os: macos-15
+            platform: macos
+            arch: x64
+            target: x86_64-apple-darwin
+            bundles: dmg
+          - name: Windows x64
+            os: windows-latest
+            platform: windows
+            arch: x64
+            target: x86_64-pc-windows-msvc
+            bundles: nsis,msi
+          - name: Linux x64
+            os: ubuntu-22.04
+            platform: linux
+            arch: x64
+            target: x86_64-unknown-linux-gnu
+            bundles: deb,rpm,appimage
+
+    env:
+      HAS_CERT: ${{ secrets.MACOS_CERT_P12 != '' }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APP_VERSION: ${{ needs.check-version.outputs.version }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+          key: ${{ matrix.target }}
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            rpm
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Import macOS Developer ID certificate
+        if: runner.os == 'macOS' && env.HAS_CERT == 'true'
+        env:
+          CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+          printf '%s' "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p actions "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p actions "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k actions "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          security default-keychain -s "$KEYCHAIN"
+          rm -f "$RUNNER_TEMP/cert.p12"
+
+          # 证书显示名含中文时 codesign 可能将 UTF-8 误判为 MacRoman 报 no identity found，统一使用 SHA-1 指纹
+          TEAM_ID="${APPLE_TEAM_ID:-4J6QFDHMK2}"
+          SIGN_HASH=$(security find-identity -v -p codesigning "$KEYCHAIN" | awk -v team="($TEAM_ID)" '
+            /Developer ID Application/ {
+              if (index($0, team) > 0) { print $2; found = 1; exit }
+              if (fallback == "") fallback = $2
+            }
+            END { if (!found && fallback != "") print fallback }
+          ')
+          if [ -z "$SIGN_HASH" ]; then
+            echo "::error::导入的 p12 中未找到 Developer ID Application 证书"
+            security find-identity -v -p codesigning "$KEYCHAIN"
+            exit 1
+          fi
+          echo "APPLE_SIGNING_IDENTITY=$SIGN_HASH" >> "$GITHUB_ENV"
+          echo "Using signing identity SHA-1: $SIGN_HASH"
+
+      - name: Build Tauri application
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm tauri build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}"
+
+      - name: Sign and notarize macOS DMG
+        if: runner.os == 'macOS' && env.HAS_CERT == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUNDLE_DIR="src-tauri/target/${{ matrix.target }}/release/bundle"
+          APP=$(find "$BUNDLE_DIR/macos" -maxdepth 1 -name '*.app' | head -n 1)
+          DMG=$(find "$BUNDLE_DIR/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)
+          if [ -n "$APP" ]; then
+            codesign --verify --deep --strict --verbose=2 "$APP"
+          fi
+          if [ -z "$DMG" ]; then
+            echo "::error::未找到生成的 DMG 文件"
+            exit 1
+          fi
+          codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$DMG"
+          codesign --verify --verbose=2 "$DMG"
+          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_APP_PASSWORD" ]; then
+            TEAM_ID="${APPLE_TEAM_ID:-4J6QFDHMK2}"
+            xcrun notarytool submit "$DMG" \
+              --apple-id "$APPLE_ID" \
+              --password "$APPLE_APP_PASSWORD" \
+              --team-id "$TEAM_ID" \
+              --wait
+            xcrun stapler staple "$DMG"
+            xcrun stapler validate "$DMG"
+          else
+            echo "::notice::未配置 APPLE_ID / APPLE_APP_PASSWORD，已完成 Developer ID 签名但跳过公证"
+          fi
+
+      - name: Collect and normalize artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUNDLE_DIR="src-tauri/target/${{ matrix.target }}/release/bundle"
+          VER="$APP_VERSION"
+          mkdir -p out
+          case "${{ matrix.platform }}" in
+            macos)
+              DMG=$(find "$BUNDLE_DIR/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)
+              cp -f "$DMG" "out/WubiDictEditor-${VER}-macos-${{ matrix.arch }}.dmg"
+              ;;
+            windows)
+              EXE=$(find "$BUNDLE_DIR/nsis" -maxdepth 1 -name '*-setup.exe' | head -n 1 || true)
+              MSI=$(find "$BUNDLE_DIR/msi" -maxdepth 1 -name '*.msi' | head -n 1 || true)
+              [ -n "$EXE" ] && cp -f "$EXE" "out/WubiDictEditor-${VER}-windows-${{ matrix.arch }}-setup.exe"
+              [ -n "$MSI" ] && cp -f "$MSI" "out/WubiDictEditor-${VER}-windows-${{ matrix.arch }}.msi"
+              ;;
+            linux)
+              DEB=$(find "$BUNDLE_DIR/deb" -maxdepth 1 -name '*.deb' | head -n 1 || true)
+              RPM=$(find "$BUNDLE_DIR/rpm" -maxdepth 1 -name '*.rpm' | head -n 1 || true)
+              APPIMG=$(find "$BUNDLE_DIR/appimage" -maxdepth 1 -name '*.AppImage' | head -n 1 || true)
+              [ -n "$DEB" ] && cp -f "$DEB" "out/WubiDictEditor-${VER}-linux-${{ matrix.arch }}.deb"
+              [ -n "$RPM" ] && cp -f "$RPM" "out/WubiDictEditor-${VER}-linux-${{ matrix.arch }}.rpm"
+              [ -n "$APPIMG" ] && cp -f "$APPIMG" "out/WubiDictEditor-${VER}-linux-${{ matrix.arch }}.AppImage"
+              ;;
+          esac
+          ls -lh out
+          if [ -z "$(ls -A out)" ]; then
+            echo "::error::未收集到任何构建产物"
+            exit 1
+          fi
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: WubiDictEditor-${{ matrix.platform }}-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    needs: [check-version, build]
+    runs-on: ubuntu-latest
+    # 任一平台构建成功即可发布，避免单个平台失败卡住整个发版
+    if: always() && needs.check-version.result == 'success' && startsWith(github.ref, 'refs/tags/v') && !cancelled()
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-dist
+          merge-multiple: true
+        continue-on-error: true
+
+      - name: Check artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh release-dist || true
+          count=$(find release-dist -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' ')
+          if [ "$count" = "0" ]; then
+            echo "::error::没有可发布的构建产物"
+            exit 1
+          fi
+
+      - name: Build release notes
+        id: notes
+        shell: bash
+        env:
+          MACOS_SIGNED: ${{ secrets.MACOS_CERT_P12 != '' }}
+          MACOS_NOTARIZED: ${{ secrets.MACOS_CERT_P12 != '' && secrets.APPLE_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
+        run: |
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+          HAS_CHANGELOG=$(node scripts/build-release-notes.mjs "$TAG" /tmp/release-notes.md --check)
+          echo "has_changelog=$HAS_CHANGELOG" >> "$GITHUB_OUTPUT"
+          case "$TAG" in
+            *-alpha*|*-beta*|*-rc*|*-preview*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+          cat /tmp/release-notes.md
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: 五笔码表助手 ${{ github.ref_name }}
+          draft: false
+          prerelease: ${{ steps.notes.outputs.prerelease == 'true' }}
+          make_latest: ${{ steps.notes.outputs.prerelease != 'true' && 'true' || 'false' }}
+          generate_release_notes: ${{ steps.notes.outputs.has_changelog != 'true' }}
+          body_path: /tmp/release-notes.md
+          files: release-dist/*
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

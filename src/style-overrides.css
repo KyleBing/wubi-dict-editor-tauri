@@ -23,6 +23,36 @@
 .vlist-row .word-item .word {
   line-height: var(--item-line-height, 18px);
 }
+.vlist-row .word-item .code.code-same-hover {
+  color: #007AFF;
+}
+.vlist-row .word-item .priority {
+  flex: 0 0 calc(var(--fz-list, 14px) * 5 + 16px);
+  min-width: 0;
+  box-sizing: border-box;
+  text-align: right;
+  padding-right: 10px;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vlist-row .word-item .indicator.indicator-same-code {
+  flex: 0 0 calc(var(--fz-list, 14px) * 11 + 20px);
+  box-sizing: border-box;
+  padding-right: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vlist-row .word-item .indicator.indicator-group {
+  flex: 0 0 calc(var(--fz-list, 14px) * 7 + 16px);
+  box-sizing: border-box;
+  padding-right: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vlist-row .word-item .operation {
+  width: auto;
+}
 .vlist-row .word-item .operation .up,
 .vlist-row .word-item .operation .down {
   padding: 2px 6px;
@@ -96,6 +126,39 @@
 }
 .rp-grid.cols-2 {
   grid-template-columns: 1fr 1fr;
+}
+.rp-grid.cols-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+.rp-grid-tight {
+  gap: 4px;
+}
+.rp-cascade {
+  margin-top: 6px;
+  margin-left: 2px;
+  padding-left: 6px;
+  border-left: 2px solid rgba(0, 122, 255, 0.35);
+  animation: rpCascadeIn 0.14s ease-out;
+}
+.rp-cascade .rp-btn {
+  padding-left: 2px !important;
+  padding-right: 2px !important;
+}
+.rp-cascade-label {
+  font-size: 10px;
+  color: #888;
+  line-height: 1.2;
+  margin-bottom: 3px;
+}
+@keyframes rpCascadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 .rp-stack {
   margin-top: 5px;
@@ -204,10 +267,184 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 词条快捷操作卡片复选框 */
+.word-op-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.word-op-card {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 108px;
+  padding: 12px 10px;
+  box-sizing: border-box;
+  border-radius: 6px;
+  border: 1.5px solid #d4d4d4;
+  background: #fff;
+  color: #666;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.15s, background-color 0.15s, color 0.15s;
+}
+.word-op-card input[type="checkbox"] {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.word-op-card:hover {
+  border-color: #a8cfff;
+}
+.word-op-icons {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 22px;
+  opacity: 0.45;
+  transition: opacity 0.15s;
+}
+.word-op-icons img {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+.word-op-label {
+  font-size: 12px;
+  line-height: 1.2;
+}
+.word-op-card.active {
+  border-color: #007AFF;
+  background: rgba(0, 122, 255, 0.08);
+  color: #007AFF;
+}
+.word-op-card.active .word-op-icons {
+  opacity: 1;
+}
+html.theme-dark .word-op-card {
+  background: #2b2b2b;
+  border-color: #444;
+  color: #aaa;
+}
+html.theme-dark .word-op-card:hover {
+  border-color: #3a7ca5;
+}
+html.theme-dark .word-op-card.active {
+  border-color: #5ac8fa;
+  background: rgba(90, 200, 250, 0.14);
+  color: #5ac8fa;
+}
+@media (prefers-color-scheme: dark) {
+  html.theme-auto .word-op-card {
+    background: #2b2b2b;
+    border-color: #444;
+    color: #aaa;
+  }
+  html.theme-auto .word-op-card:hover {
+    border-color: #3a7ca5;
+  }
+  html.theme-auto .word-op-card.active {
+    border-color: #5ac8fa;
+    background: rgba(90, 200, 250, 0.14);
+    color: #5ac8fa;
+  }
+}
+
+/* 关于页面 */
+.about-hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 6px 0 4px;
+}
+.about-icon {
+  width: 64px;
+  height: 64px;
+  border-radius: 14px;
+  flex-shrink: 0;
+}
+.about-hero-text h2 {
+  margin: 0 0 4px;
+  font-size: 18px;
+  font-weight: 600;
+}
+.about-version {
+  font-size: 12px;
+  color: #666;
+  margin-bottom: 6px;
+}
+.about-desc {
+  font-size: 13px;
+  color: #555;
+  line-height: 1.5;
+}
+.about-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.about-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.about-key {
+  flex: 0 0 128px;
+  color: #666;
+}
+.about-val {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  word-break: break-all;
+}
+.about-val a {
+  color: #007AFF;
+  text-decoration: none;
+}
+.about-val a:hover {
+  text-decoration: underline;
+}
+.about-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+}
+html.theme-dark .about-version,
+html.theme-dark .about-desc,
+html.theme-dark .about-key {
+  color: #aaa;
+}
+html.theme-dark .about-val a {
+  color: #5ac8fa;
+}
+@media (prefers-color-scheme: dark) {
+  html.theme-auto .about-version,
+  html.theme-auto .about-desc,
+  html.theme-auto .about-key {
+    color: #aaa;
+  }
+  html.theme-auto .about-val a {
+    color: #5ac8fa;
+  }
+}
+
 html.theme-dark .rp-sublabel,
+html.theme-dark .rp-cascade-label,
 html.theme-dark .rp-inline-check,
 html.theme-dark .rp-more-toggle {
   color: #aaa;
+}
+html.theme-dark .rp-cascade {
+  border-left-color: rgba(90, 200, 250, 0.45);
 }
 html.theme-dark .rp-divider {
   background: rgba(255, 255, 255, 0.1);
@@ -220,11 +457,18 @@ html.theme-dark .rp-select {
 html.theme-dark .rp-compare-info {
   background: rgba(0, 122, 255, 0.14);
 }
+html.theme-dark .vlist-row .word-item .code.code-same-hover {
+  color: #5ac8fa;
+}
 @media (prefers-color-scheme: dark) {
   html.theme-auto .rp-sublabel,
+  html.theme-auto .rp-cascade-label,
   html.theme-auto .rp-inline-check,
   html.theme-auto .rp-more-toggle {
     color: #aaa;
+  }
+  html.theme-auto .rp-cascade {
+    border-left-color: rgba(90, 200, 250, 0.45);
   }
   html.theme-auto .rp-divider {
     background: rgba(255, 255, 255, 0.1);
@@ -236,5 +480,8 @@ html.theme-dark .rp-compare-info {
   }
   html.theme-auto .rp-compare-info {
     background: rgba(0, 122, 255, 0.14);
+  }
+  html.theme-auto .vlist-row .word-item .code.code-same-hover {
+    color: #5ac8fa;
   }
 }

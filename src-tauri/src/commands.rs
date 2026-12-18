@@ -633,12 +633,18 @@ pub async fn check_same_code_with_single(
     state: State<'_, AppState>,
     session: String,
     mode: Option<String>,
+    common_tier: Option<String>,
+    only_without_shorter: Option<bool>,
 ) -> Result<SessionMeta, String> {
     let inner = state.inner.clone();
     tokio::task::spawn_blocking(move || {
         let mut guard = inner.lock().unwrap();
         let s = AppState::session_mut(&mut guard, &session);
-        s.apply_same_code_with_single(mode.as_deref().unwrap_or("all"));
+        s.apply_same_code_filtered_opts(
+            mode.as_deref().unwrap_or("all"),
+            common_tier.as_deref(),
+            only_without_shorter.unwrap_or(false),
+        );
         s.meta()
     })
     .await

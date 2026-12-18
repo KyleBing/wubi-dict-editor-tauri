@@ -1,5 +1,6 @@
 mod api;
 mod commands;
+mod common_chars;
 mod config;
 mod dict;
 mod dict_map;
@@ -14,7 +15,33 @@ use crate::commands::open_path_system;
 use crate::config::{get_app_config_dir, get_rime_config_dir, get_rime_exec_dir, list_dict_files, read_config_file};
 use crate::state::AppState;
 
+pub fn open_config_window(app: &AppHandle, tab: Option<&str>) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("config") {
+        let _ = win.show();
+        let _ = win.set_focus();
+        if let Some(t) = tab {
+            let _ = app.emit_to("config", "config-set-category", t);
+        }
+        return Ok(());
+    }
+    let url = match tab {
+        Some(t) if !t.is_empty() => format!("config.html?tab={t}"),
+        _ => "config.html".to_string(),
+    };
+    WebviewWindowBuilder::new(app, "config", WebviewUrl::App(url.into()))
+        .title("五笔码表助手配置")
+        .inner_size(860.0, 640.0)
+        .min_inner_size(700.0, 480.0)
+        .resizable(true)
+        .build()
+        .map_err(|e| format!("打开窗口失败: {e}"))?;
+    Ok(())
+}
+
 pub fn open_or_focus_window(app: &AppHandle, label: &str) -> Result<(), String> {
+    if label == "config" {
+        return open_config_window(app, None);
+    }
     if let Some(win) = app.get_webview_window(label) {
         let _ = win.show();
         let _ = win.set_focus();
@@ -65,7 +92,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
 
     let about_menu = SubmenuBuilder::new(app, "关于")
         .item(&PredefinedMenuItem::minimize(app, Some("最小化"))?)
-        .item(&PredefinedMenuItem::about(app, Some("关于五笔码表助手"), None)?)
+        .item(&MenuItemBuilder::with_id("open_about", "关于五笔码表助手").build(app)?)
         .separator()
         .item(&PredefinedMenuItem::quit(app, Some("退出"))?)
         .build()?;
@@ -141,7 +168,10 @@ pub fn run() {
             let id = event.id().as_ref();
             match id {
                 "open_config" => {
-                    let _ = open_or_focus_window(app, "config");
+                    let _ = open_config_window(app, None);
+                }
+                "open_about" => {
+                    let _ = open_config_window(app, Some("about"));
                 }
                 "open_tool" => {
                     let _ = open_or_focus_window(app, "tool");
@@ -351,6 +381,24 @@ mod tests {
     }
 
     #[test]
+    fn test_word_operations_config_defaults() {
+        use super::config::AppConfig;
+
+        let empty: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(empty.word_operations.move_up_down);
+        assert!(empty.word_operations.swap_priority);
+        assert!(empty.word_operations.edit);
+        assert!(empty.word_operations.delete);
+
+        let partial: AppConfig =
+            serde_json::from_str(r#"{"wordOperations":{"delete":false}}"#).unwrap();
+        assert!(partial.word_operations.move_up_down);
+        assert!(partial.word_operations.swap_priority);
+        assert!(partial.word_operations.edit);
+        assert!(!partial.word_operations.delete);
+    }
+
+    #[test]
     fn test_same_code_order_filters() {
         use crate::state::DictSession;
 
@@ -385,6 +433,172 @@ mod tests {
         // 词在单字前（存在词在单字前）：b(但是20, 了9) + g(一50, 一起30, 乙10) = 5
         s.apply_same_code_with_single("phraseFirst");
         assert_eq!(s.view_word_count, 5);
+    }
+
+    #[test]
+    fn test_common_chars_and_same_code_filter() {
+        use crate::common_chars::{rank_map, MID_500, TAIL_500, TOP_500};
+        use crate::state::{DictSession, ViewRowDto};
+
+        assert_eq!(TOP_500.chars().count(), 500);
+        assert_eq!(MID_500.chars().count(), 500);
+        assert_eq!(TAIL_500.chars().count(), 500);
+        let all = rank_map("all");
+        assert_eq!(all.len(), 1500);
+        assert_eq!(all.get(&'的'), Some(&1));
+        assert_eq!(all.get(&'统'), Some(&500));
+        assert_eq!(all.get(&'查'), Some(&501));
+        assert_eq!(all.get(&'珠'), Some(&1000));
+        assert_eq!(all.get(&'鼓'), Some(&1001));
+        assert_eq!(all.get(&'航'), Some(&1500));
+
+        // 构造含 top500(的=1, 一=2)、mid500(查=501)、tail500(鼓=1001) 与生僻单字(𪠽)的词库
+        let yaml = "---\nname: c\nsort: by_weight\n...\n\
+            但是\tg\t100\n\
+            一\tg\t50\n\
+            的\tr\t100\n\
+            白的\tr\t50\n\
+            𪠽\tr\t10\n\
+            是\tj\t80\n\
+            不\ti\t80\n\
+            查找\tsj\t90\n\
+            查\tsj\t20\n\
+            鼓\tfk\t90\n\
+            鼓掌\tfk\t20\n\
+            𪠽\tzz\t90\n\
+            生僻\tzz\t20\n\
+            一\txx\t90\n\
+            的\txx\t20\n";
+        let d = Dict::parse_yaml(yaml, "c.dict.yaml", "", false).unwrap();
+        let mut s = DictSession::default();
+        s.set_dict(d, -1);
+
+        let words_in_view = |s: &DictSession| -> Vec<(String, String)> {
+            s.get_slice(0, 100)
+                .into_iter()
+                .filter_map(|r| match r {
+                    ViewRowDto::Word { word, indicator, .. } => Some((word, indicator)),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // top500 全部：匹配 r(的=1, 白的, 𪠽) 与 g(但是, 一=2)；xx 仅有单字无词条不匹配；按常用字序号排序 r 在 g 前
+        s.apply_same_code_filtered("all", Some("top500"));
+        assert_eq!(
+            words_in_view(&s),
+            vec![
+                ("的".into(), "#1 常1".into()),
+                ("白的".into(), "#2 词".into()),
+                ("𪠽".into(), "#3 单".into()),
+                ("但是".into(), "#1 词↑".into()),
+                ("一".into(), "#2 常2".into()),
+            ]
+        );
+
+        // top500 单字在前：r 中常用字「的」在「白的」前（尽管生僻字「𪠽」在后，仍视为常用字在前）
+        s.apply_same_code_filtered("singleFirst", Some("top500"));
+        assert_eq!(s.view_word_count, 3);
+        assert_eq!(words_in_view(&s)[0].0, "的");
+
+        // top500 词在前：仅 g(但是, 一)
+        s.apply_same_code_filtered("phraseFirst", Some("top500"));
+        assert_eq!(s.view_word_count, 2);
+        assert_eq!(words_in_view(&s)[0], ("但是".into(), "#1 词↑".into()));
+
+        // mid500：仅 sj(查找, 查=501)
+        s.apply_same_code_filtered("all", Some("mid500"));
+        assert_eq!(
+            words_in_view(&s),
+            vec![("查找".into(), "#1 词↑".into()), ("查".into(), "#2 常501".into())]
+        );
+
+        // tail500：仅 fk(鼓=1001, 鼓掌)
+        s.apply_same_code_filtered("singleFirst", Some("tail500"));
+        assert_eq!(
+            words_in_view(&s),
+            vec![("鼓".into(), "#1 常1001".into()), ("鼓掌".into(), "#2 词".into())]
+        );
+
+        // 全部 1500：r(3) + g(2) + sj(2) + fk(2) = 9（不包含生僻字 zz 与纯单字 xx）
+        s.apply_same_code_filtered("all", Some("all"));
+        assert_eq!(s.view_word_count, 9);
+    }
+
+    #[test]
+    fn test_phrase_first_shorter_single_code_hint() {
+        use crate::state::{DictSession, ViewRowDto};
+
+        let yaml = "---\nname: h\nsort: by_weight\n...\n\
+            的\tr\t100\n\
+            的\trq\t100\n\
+            但是\trqyy\t100\n\
+            的\trqyy\t50\n\
+            是\tj\t100\n\
+            是否\tj\t50\n\
+            什么\tjghu\t100\n\
+            是\tjghu\t50\n\
+            不来\tg\t100\n\
+            不\tg\t50\n\
+            不要\tgi\t100\n\
+            不\tgi\t50\n\
+            工\taa\t100\n\
+            工人\taaa\t100\n\
+            工\taaa\t50\n\
+            一\tgg\t100\n\
+            一起\tgg\t80\n\
+            乙\tgg\t50\n";
+        let d = Dict::parse_yaml(yaml, "h.dict.yaml", "", false).unwrap();
+        let mut s = DictSession::default();
+        s.set_dict(d, -1);
+
+        let rows = |s: &DictSession| -> Vec<(String, String, String)> {
+            s.get_slice(0, 100)
+                .into_iter()
+                .filter_map(|r| match r {
+                    ViewRowDto::Word { code, word, indicator, .. } => Some((code, word, indicator)),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // 普通「词在单字前」模式
+        s.apply_same_code_with_single("phraseFirst");
+        let list = rows(&s);
+        // aaa: 「工」在更短独码 aa 上已在前
+        assert!(list.contains(&("aaa".into(), "工".into(), "#2 单 · 已有 aa 在前".into())));
+        // g / gi: 「不」在更短码 g 上也被词压在后面，均无更短前置
+        assert!(list.contains(&("g".into(), "不".into(), "#2 单 · 无更短前置".into())));
+        assert!(list.contains(&("gi".into(), "不".into(), "#2 单 · 无更短前置".into())));
+        // gg: 「一」本身已在词前，不追加提示；「乙」在词后且无更短前置
+        assert!(list.contains(&("gg".into(), "一".into(), "#1 单".into())));
+        assert!(list.contains(&("gg".into(), "乙".into(), "#3 单 · 无更短前置".into())));
+        // jghu: 「是」在 j 上排在「是否」前
+        assert!(list.contains(&("jghu".into(), "是".into(), "#2 单 · 已有 j 在前".into())));
+        // rqyy: 「的」同时有 r 和 rq，取最短的 r
+        assert!(list.contains(&("rqyy".into(), "的".into(), "#2 单 · 已有 r 在前".into())));
+
+        // 常用字「词在前」模式同样标注
+        s.apply_same_code_filtered("phraseFirst", Some("top500"));
+        let clist = rows(&s);
+        assert!(clist.contains(&("rqyy".into(), "的".into(), "#2 常1 · 已有 r 在前".into())));
+        assert!(clist.contains(&("jghu".into(), "是".into(), "#2 常3 · 已有 j 在前".into())));
+        assert!(clist.contains(&("gi".into(), "不".into(), "#2 常5 · 无更短前置".into())));
+        // 非词在前模式不追加提示
+        s.apply_same_code_filtered("all", Some("top500"));
+        assert!(rows(&s).contains(&("rqyy".into(), "的".into(), "#2 常1".into())));
+
+        // 「仅无更短前置」过滤（普通模式）：排除 aaa(工->aa)、jghu(是->j)、rqyy(的->r)，保留 g、gg、gi
+        s.apply_same_code_filtered_opts("phraseFirst", None, true);
+        let codes: std::collections::BTreeSet<String> =
+            rows(&s).into_iter().map(|(c, _, _)| c).collect();
+        assert_eq!(codes, ["g", "gg", "gi"].into_iter().map(String::from).collect());
+
+        // 「仅无更短前置」过滤（常用字 top500）：排除 rqyy(的->r)、jghu(是->j)，保留 g、gi（gg 中「一」在词前、「乙」不在 top500）
+        s.apply_same_code_filtered_opts("phraseFirst", Some("top500"), true);
+        let ccodes: std::collections::BTreeSet<String> =
+            rows(&s).into_iter().map(|(c, _, _)| c).collect();
+        assert_eq!(ccodes, ["g", "gi"].into_iter().map(String::from).collect());
     }
 
     #[test]

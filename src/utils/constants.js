@@ -46,6 +46,13 @@ export function registerHref(baseURL) {
   return `${managerPublicBase(baseURL)}/#/register`
 }
 
+export const DEFAULT_WORD_OPERATIONS = {
+  moveUpDown: true,
+  swapPriority: true,
+  edit: true,
+  delete: true,
+}
+
 export const DEFAULT_CONFIG = {
   initFileName: USER_DICT_FILE_NAME,
   baseURL: DEFAULT_BASE_URL,
@@ -61,6 +68,7 @@ export const DEFAULT_CONFIG = {
   chosenGroupIndex: -1,
   theme: 'auto',
   fontSize: 13,
+  wordOperations: { ...DEFAULT_WORD_OPERATIONS },
   hasSetDictMap: false,
   isToolPanelShowing: true,
   fileNameList: [],

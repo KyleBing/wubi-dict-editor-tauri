@@ -3,6 +3,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 
+use crate::common_chars;
 use crate::config::{AppConfig, FileNamePair};
 use crate::dict::{Dict, GroupMeta, Word};
 use crate::dict_map::DictMap;
@@ -403,6 +404,19 @@ impl DictSession {
     }
 
     pub fn apply_same_code_with_single(&mut self, mode: &str) {
+        self.apply_same_code_filtered_opts(mode, None, false);
+    }
+
+    pub fn apply_same_code_filtered(&mut self, mode: &str, common_tier: Option<&str>) {
+        self.apply_same_code_filtered_opts(mode, common_tier, false);
+    }
+
+    pub fn apply_same_code_filtered_opts(
+        &mut self,
+        mode: &str,
+        common_tier: Option<&str>,
+        only_without_shorter: bool,
+    ) {
         self.selection.clear();
         self.active_group_index = -1;
         self.last_view_mode = ViewMode::SameCodeWithSingle;
@@ -410,106 +424,224 @@ impl DictSession {
         self.view_word_count = 0;
         let Some(dict) = self.dict.as_ref() else { return };
 
+        let common_ranks = common_tier
+            .filter(|t| !t.is_empty())
+            .map(common_chars::rank_map);
+        let use_common = common_ranks.is_some();
+
         let by_weight = dict.header.contains("sort: by_weight");
-        struct Entry<'a> {
-            code: &'a str,
+        let is_phrase_first = mode == "phraseFirst";
+        struct Entry {
             orig_group: Option<usize>,
             orig_index: usize,
             word_id: u64,
-            is_single: bool,
+            single_char: Option<char>,
+            common_rank: Option<usize>,
             prio: i64,
             seq: usize,
         }
 
-        let mut groups: AHashMap<&str, Vec<Entry<'_>>> = AHashMap::new();
+        let make_entry = |w: &Word, orig_group: Option<usize>, orig_index: usize, seq: usize| {
+            let mut chars = w.word.chars();
+            let first = chars.next();
+            let single_char = if first.is_some() && chars.next().is_none() {
+                first
+            } else {
+                None
+            };
+            let common_rank = single_char.and_then(|c| {
+                common_ranks
+                    .as_ref()
+                    .and_then(|map| map.get(&c).copied())
+            });
+            Entry {
+                orig_group,
+                orig_index,
+                word_id: w.id,
+                single_char,
+                common_rank,
+                prio: w.priority.trim().parse::<i64>().unwrap_or(0),
+                seq,
+            }
+        };
+
+        let mut groups: AHashMap<&str, Vec<Entry>> = AHashMap::new();
         let mut seq = 0usize;
         if dict.is_group_mode {
             for (gi, g) in dict.groups.iter().enumerate() {
                 for (wi, w) in g.dict.iter().enumerate() {
-                    if w.code.is_empty() {
-                        seq += 1;
-                        continue;
+                    if !w.code.is_empty() {
+                        groups
+                            .entry(w.code.as_str())
+                            .or_default()
+                            .push(make_entry(w, Some(gi), wi, seq));
                     }
-                    groups.entry(w.code.as_str()).or_default().push(Entry {
-                        code: w.code.as_str(),
-                        orig_group: Some(gi),
-                        orig_index: wi,
-                        word_id: w.id,
-                        is_single: w.word.chars().count() == 1,
-                        prio: w.priority.trim().parse::<i64>().unwrap_or(0),
-                        seq,
-                    });
                     seq += 1;
                 }
             }
         } else {
             for (wi, w) in dict.words.iter().enumerate() {
-                if w.code.is_empty() {
-                    seq += 1;
-                    continue;
+                if !w.code.is_empty() {
+                    groups
+                        .entry(w.code.as_str())
+                        .or_default()
+                        .push(make_entry(w, None, wi, seq));
                 }
-                groups.entry(w.code.as_str()).or_default().push(Entry {
-                    code: w.code.as_str(),
-                    orig_group: None,
-                    orig_index: wi,
-                    word_id: w.id,
-                    is_single: w.word.chars().count() == 1,
-                    prio: w.priority.trim().parse::<i64>().unwrap_or(0),
-                    seq,
-                });
                 seq += 1;
             }
         }
 
-        let mut matched_groups: Vec<(&str, Vec<Entry<'_>>, usize)> = Vec::new();
+        // 在「词在前」模式下，记录每个单字已满足「单字在词条前（或无词条）」的最短编码
+        let mut best_single_first: AHashMap<char, (&str, usize)> = AHashMap::new();
+        struct MatchedGroup<'a> {
+            min_rank: usize,
+            code: &'a str,
+            list: Vec<Entry>,
+            first_phrase_pos: usize,
+            last_target_pos: usize,
+        }
+        let mut matched_groups: Vec<MatchedGroup<'_>> = Vec::new();
         for (code, mut list) in groups {
             if list.len() < 2 {
+                if is_phrase_first {
+                    if let Some(ch) = list.first().and_then(|e| e.single_char) {
+                        let cand = (code.len(), 0usize, code);
+                        let replace = best_single_first
+                            .get(&ch)
+                            .map(|&(bc, bp)| cand < (bc.len(), bp, bc))
+                            .unwrap_or(true);
+                        if replace {
+                            best_single_first.insert(ch, (code, 0));
+                        }
+                    }
+                }
                 continue;
             }
             if by_weight {
                 list.sort_by(|a, b| b.prio.cmp(&a.prio).then_with(|| a.seq.cmp(&b.seq)));
             }
-            let first_phrase = list.iter().position(|e| !e.is_single);
-            let first_single = list.iter().position(|e| e.is_single);
-            let last_single = list.iter().rposition(|e| e.is_single);
+            let first_phrase = list.iter().position(|e| e.single_char.is_none());
+            if is_phrase_first {
+                let limit = first_phrase.unwrap_or(list.len());
+                for (pos, e) in list.iter().enumerate().take(limit) {
+                    if let Some(ch) = e.single_char {
+                        let cand = (code.len(), pos, code);
+                        let replace = best_single_first
+                            .get(&ch)
+                            .map(|&(bc, bp)| cand < (bc.len(), bp, bc))
+                            .unwrap_or(true);
+                        if replace {
+                            best_single_first.insert(ch, (code, pos));
+                        }
+                    }
+                }
+            }
+            let is_target_single = |e: &Entry| {
+                if use_common {
+                    e.common_rank.is_some()
+                } else {
+                    e.single_char.is_some()
+                }
+            };
+            let first_target = list.iter().position(is_target_single);
+            let last_target = list.iter().rposition(is_target_single);
 
             let keep = match mode {
-                "any" => true,
-                "singleFirst" => match (first_phrase, last_single) {
-                    (Some(fp), Some(ls)) => ls < fp,
+                "any" => !use_common || (first_target.is_some() && first_phrase.is_some()),
+                "singleFirst" => match (first_phrase, last_target) {
+                    (Some(fp), Some(lt)) => lt < fp,
                     _ => false,
                 },
-                "phraseFirst" => match (first_phrase, last_single) {
-                    (Some(fp), Some(ls)) => fp < ls,
+                "phraseFirst" => match (first_phrase, last_target) {
+                    (Some(fp), Some(lt)) => fp < lt,
                     _ => false,
                 },
-                _ => first_single.is_some() && first_phrase.is_some(),
+                _ => first_target.is_some() && first_phrase.is_some(),
             };
             if keep {
-                let _ = first_single;
-                let ls = last_single.unwrap_or(0);
-                matched_groups.push((list[0].code.min(code), list, ls));
+                let min_rank = if use_common {
+                    list.iter()
+                        .filter_map(|e| e.common_rank)
+                        .min()
+                        .unwrap_or(usize::MAX)
+                } else {
+                    0
+                };
+                matched_groups.push(MatchedGroup {
+                    min_rank,
+                    code,
+                    list,
+                    first_phrase_pos: first_phrase.unwrap_or(usize::MAX),
+                    last_target_pos: last_target.unwrap_or(0),
+                });
             }
         }
 
-        matched_groups.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        if is_phrase_first && only_without_shorter {
+            matched_groups.retain(|g| {
+                g.list.iter().enumerate().any(|(pos, e)| {
+                    if pos <= g.first_phrase_pos {
+                        return false;
+                    }
+                    let Some(ch) = e.single_char else {
+                        return false;
+                    };
+                    if use_common && e.common_rank.is_none() {
+                        return false;
+                    }
+                    !best_single_first
+                        .get(&ch)
+                        .is_some_and(|&(bc, _)| bc.len() < g.code.len())
+                })
+            });
+        }
+
+        if use_common {
+            matched_groups.sort_unstable_by(|a, b| a.min_rank.cmp(&b.min_rank).then_with(|| a.code.cmp(b.code)));
+        } else {
+            matched_groups.sort_unstable_by(|a, b| a.code.cmp(b.code));
+        }
 
         let mut idx = 0usize;
-        for (_, list, last_single_pos) in matched_groups {
-            for (pos, e) in list.into_iter().enumerate() {
-                let indicator = match mode {
-                    "any" => format!("#{}", pos + 1),
-                    "phraseFirst" if !e.is_single && pos < last_single_pos => {
+        for g in matched_groups {
+            for (pos, e) in g.list.into_iter().enumerate() {
+                let is_single = e.single_char.is_some();
+                let mut indicator = if use_common {
+                    if let Some(rank) = e.common_rank {
+                        format!("#{} 常{}", pos + 1, rank)
+                    } else if is_single {
+                        format!("#{} 单", pos + 1)
+                    } else if pos < g.last_target_pos {
                         format!("#{} 词↑", pos + 1)
+                    } else {
+                        format!("#{} 词", pos + 1)
                     }
-                    _ => {
-                        if e.is_single {
-                            format!("#{} 单", pos + 1)
-                        } else {
-                            format!("#{} 词", pos + 1)
+                } else {
+                    match mode {
+                        "any" => format!("#{}", pos + 1),
+                        "phraseFirst" if !is_single && pos < g.last_target_pos => {
+                            format!("#{} 词↑", pos + 1)
+                        }
+                        _ => {
+                            if is_single {
+                                format!("#{} 单", pos + 1)
+                            } else {
+                                format!("#{} 词", pos + 1)
+                            }
                         }
                     }
                 };
+                if is_phrase_first && pos > g.first_phrase_pos {
+                    if let Some(ch) = e.single_char {
+                        match best_single_first
+                            .get(&ch)
+                            .filter(|&&(bc, _)| bc.len() < g.code.len())
+                        {
+                            Some(&(bc, _)) => indicator.push_str(&format!(" · 已有 {bc} 在前")),
+                            None => indicator.push_str(" · 无更短前置"),
+                        }
+                    }
+                }
                 self.view.push(ViewRef::Word {
                     group_index: e.orig_group.map(|g| g as i64).unwrap_or(-1),
                     index_in_group: idx,

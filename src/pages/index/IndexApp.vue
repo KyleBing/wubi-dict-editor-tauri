@@ -132,6 +132,7 @@
       <div class="btn btn-primary" @click="search">搜索</div>
       <div class="btn btn-roseo" v-show="meta.selectedCount > 0" @click="deleteSelected">删除</div>
       <p class="notice" v-if="isDictLoading">正在载入码表，请稍候...</p>
+      <p class="notice" v-else-if="isSameCodeMode">显示格式：<b>编码</b> - 词条 - 权重 - 备注 - 标识</p>
       <p class="notice" v-else>显示格式：<b>编码</b> - 词条 - 权重 - 备注 - id</p>
     </div>
 
@@ -168,7 +169,7 @@
 
       <!-- 普通模式列表 -->
       <div v-else-if="!meta.isGroupMode" :style="{ height: `${heightContent}px` }" class="content">
-        <div class="list-container">
+        <div class="list-container" @mouseleave="hoveredSameCode = ''">
           <div class="group">
             <VirtualList
               ref="normalListRef"
@@ -183,34 +184,40 @@
                 <div
                   class="word-item"
                   @mousedown="onWordMouseDown"
+                  @mouseenter="onWordMouseEnter(item.code)"
+                  @mouseleave="onWordMouseLeave(item.code)"
                   @click="onSelectRow(item, rowIndex, $event)"
                 >
                   <div class="checkbox-cell">
                     <div :class="['checkbox-item', { active: item.selected }]"></div>
                   </div>
-                  <div title="编码" class="code">{{ item.code }}</div>
+                  <div title="编码" :class="['code', { 'code-same-hover': isSameCodeHovered(item.code) }]">{{ item.code }}</div>
                   <div :title="item.word" class="word">{{ item.word }}</div>
                   <div title="权重" class="priority">{{ item.priority }}</div>
                   <div title="备注" class="note">{{ item.note }}</div>
-                  <div title="标识" class="indicator">{{ item.indicator }}</div>
-                  <div class="id">{{ item.id }}</div>
-                  <div class="operation">
-                    <div class="up" @click.stop="moveWord(item.id, 'up', false)" title="上移">
+                  <div
+                    v-if="showIndicatorColumn"
+                    :title="item.indicator || '标识'"
+                    :class="['indicator', isSameCodeMode ? 'indicator-same-code' : 'indicator-group']"
+                  >{{ item.indicator }}</div>
+                  <div v-if="!isSameCodeMode" class="id">{{ item.id }}</div>
+                  <div v-if="showWordOperations" class="operation">
+                    <div v-if="wordOps.moveUpDown" class="up" @click.stop="moveWord(item.id, 'up', false)" title="上移">
                       <img :src="iconUp" alt="上移" />
                     </div>
-                    <div class="down" @click.stop="moveWord(item.id, 'down', false)" title="下移">
+                    <div v-if="wordOps.moveUpDown" class="down" @click.stop="moveWord(item.id, 'down', false)" title="下移">
                       <img :src="iconDown" alt="下移" />
                     </div>
-                    <div class="up" @click.stop="moveWord(item.id, 'up', true)" title="调换权重上移">
+                    <div v-if="wordOps.swapPriority" class="up" @click.stop="moveWord(item.id, 'up', true)" title="调换权重上移">
                       <img :src="iconUpAlt" alt="调换权重上移" />
                     </div>
-                    <div class="down" @click.stop="moveWord(item.id, 'down', true)" title="调换权重下移">
+                    <div v-if="wordOps.swapPriority" class="down" @click.stop="moveWord(item.id, 'down', true)" title="调换权重下移">
                       <img :src="iconDownAlt" alt="调换权重下移" />
                     </div>
-                    <div class="up" @click.stop="openEditWord(item)" title="编辑">
+                    <div v-if="wordOps.edit" class="up" @click.stop="openEditWord(item)" title="编辑">
                       <img :src="iconEdit" alt="edit" />
                     </div>
-                    <div class="down" @click.stop="deleteSingleWord(item.id)" title="删除">
+                    <div v-if="wordOps.delete" class="down" @click.stop="deleteSingleWord(item.id)" title="删除">
                       <img :src="iconDelete" alt="delete" />
                     </div>
                   </div>
@@ -247,7 +254,7 @@
             </div>
           </div>
 
-          <div class="group-list" :style="{ height: `${heightContent}px` }">
+          <div class="group-list" :style="{ height: `${heightContent}px` }" @mouseleave="hoveredSameCode = ''">
             <VirtualList
               ref="groupListRef"
               v-if="meta.viewRowCount > 0"
@@ -291,34 +298,40 @@
                   v-else
                   class="word-item"
                   @mousedown="onWordMouseDown"
+                  @mouseenter="onWordMouseEnter(item.code)"
+                  @mouseleave="onWordMouseLeave(item.code)"
                   @click="onSelectRow(item, rowIndex, $event)"
                 >
                   <div class="checkbox-cell">
                     <div :class="['checkbox-item', { active: item.selected }]"></div>
                   </div>
-                  <div title="编码" class="code">{{ item.code }}</div>
+                  <div title="编码" :class="['code', { 'code-same-hover': isSameCodeHovered(item.code) }]">{{ item.code }}</div>
                   <div :title="item.word" class="word">{{ item.word }}</div>
                   <div title="权重" class="priority">{{ item.priority }}</div>
                   <div title="备注" class="note">{{ item.note }}</div>
-                  <div title="标识" class="indicator">{{ item.indicator }}</div>
-                  <div class="id">{{ item.id }}</div>
-                  <div class="operation">
-                    <div class="up" @click.stop="moveWord(item.id, 'up', false)" title="上移">
+                  <div
+                    v-if="showIndicatorColumn"
+                    :title="item.indicator || '标识'"
+                    :class="['indicator', isSameCodeMode ? 'indicator-same-code' : 'indicator-group']"
+                  >{{ item.indicator }}</div>
+                  <div v-if="!isSameCodeMode" class="id">{{ item.id }}</div>
+                  <div v-if="showWordOperations" class="operation">
+                    <div v-if="wordOps.moveUpDown" class="up" @click.stop="moveWord(item.id, 'up', false)" title="上移">
                       <img :src="iconUp" alt="上移" />
                     </div>
-                    <div class="down" @click.stop="moveWord(item.id, 'down', false)" title="下移">
+                    <div v-if="wordOps.moveUpDown" class="down" @click.stop="moveWord(item.id, 'down', false)" title="下移">
                       <img :src="iconDown" alt="下移" />
                     </div>
-                    <div class="up" @click.stop="moveWord(item.id, 'up', true)" title="调换权重上移">
+                    <div v-if="wordOps.swapPriority" class="up" @click.stop="moveWord(item.id, 'up', true)" title="调换权重上移">
                       <img :src="iconUpAlt" alt="调换权重上移" />
                     </div>
-                    <div class="down" @click.stop="moveWord(item.id, 'down', true)" title="调换权重下移">
+                    <div v-if="wordOps.swapPriority" class="down" @click.stop="moveWord(item.id, 'down', true)" title="调换权重下移">
                       <img :src="iconDownAlt" alt="调换权重下移" />
                     </div>
-                    <div class="up" @click.stop="openEditWord(item)" title="编辑">
+                    <div v-if="wordOps.edit" class="up" @click.stop="openEditWord(item)" title="编辑">
                       <img :src="iconEdit" alt="编辑" />
                     </div>
-                    <div class="down" @click.stop="deleteSingleWord(item.id)" title="删除">
+                    <div v-if="wordOps.delete" class="down" @click.stop="deleteSingleWord(item.id)" title="删除">
                       <img :src="iconDelete" alt="删除" />
                     </div>
                   </div>
@@ -373,15 +386,18 @@
             </div>
           </section>
 
-          <!-- 2. 同步与对比 -->
-          <section class="rp-section">
+          <!-- 2. 云端同步（仅用户词库 / 扩展词库镜像） -->
+          <section
+            v-if="meta.fileName === USER_DICT_FILE_NAME || meta.fileName === 'wubi86_jidian_extra.dict.yaml'"
+            class="rp-section"
+          >
             <div class="title rp-title" @click="panelOpen.sync = !panelOpen.sync">
-              <span>同步与对比</span>
+              <span>{{ meta.fileName === USER_DICT_FILE_NAME ? '云端同步' : '云端更新' }}</span>
               <span class="rp-caret">{{ panelOpen.sync ? '▾' : '▸' }}</span>
             </div>
             <div class="content rp-content" v-show="panelOpen.sync">
               <!-- 扩展词库镜像更新 -->
-              <div v-if="meta.fileName === 'wubi86_jidian_extra.dict.yaml'" class="rp-grid cols-1 mb-1">
+              <div v-if="meta.fileName === 'wubi86_jidian_extra.dict.yaml'" class="rp-grid cols-1">
                 <div
                   class="btn btn-primary rp-btn"
                   title="当前词库是线上数据库的镜像，建议直接点此更新而非本地编辑"
@@ -389,52 +405,58 @@
                 >更新线上扩展词库</div>
               </div>
 
-              <!-- 云端同步 -->
-              <div class="rp-sublabel-row">
-                <span class="rp-sublabel">云端同步</span>
-                <div
-                  v-if="meta.fileName === USER_DICT_FILE_NAME"
-                  class="rp-inline-check"
-                  title="仅此用户词库生效。打开时、保存约 3 秒后、每 10 分钟先检查云端版本，未变化且本地未改时不下载全文；本地删掉且云端未改的词会保持删除并上传；两边都改过的同一条保留本地。"
-                >
-                  <input
-                    type="checkbox"
-                    v-model="config.autoSyncUserDict"
-                    id="autoSyncUserDict"
-                    @change="onAutoSyncUserDictChange"
-                  />
-                  <label class="checkbox" for="autoSyncUserDict"></label>
-                  <label for="autoSyncUserDict" style="cursor:pointer;">自动</label>
-                  <span class="rp-help">?</span>
+              <!-- 云端同步（仅用户词库） -->
+              <template v-if="meta.fileName === USER_DICT_FILE_NAME">
+                <div class="rp-sublabel-row">
+                  <span class="rp-sublabel">同步状态</span>
+                  <div
+                    class="rp-inline-check"
+                    title="仅此用户词库生效。打开时、保存约 3 秒后、每 10 分钟先检查云端版本，未变化且本地未改时不下载全文；本地删掉且云端未改的词会保持删除并上传；两边都改过的同一条保留本地。"
+                  >
+                    <input
+                      type="checkbox"
+                      v-model="config.autoSyncUserDict"
+                      id="autoSyncUserDict"
+                      @change="onAutoSyncUserDictChange"
+                    />
+                    <label class="checkbox" for="autoSyncUserDict"></label>
+                    <label for="autoSyncUserDict" style="cursor:pointer;">自动</label>
+                    <span class="rp-help">?</span>
+                  </div>
                 </div>
-              </div>
-              <div class="rp-meta-line" v-if="!(config.userInfo && config.userInfo.uid)">未登录，请在配置页登录</div>
-              <div class="rp-meta-line" v-else-if="dictBackupInfo" :title="`上次同步：${dictBackupInfo.date_update_string}，共 ${dictBackupInfo.word_count} 条`">
-                {{ dictBackupInfo.date_update_string }} · {{ dictBackupInfo.word_count }} 条
-              </div>
-              <div class="rp-meta-line" v-else>未同步过</div>
-              <div class="rp-meta-line" v-if="autoSyncStatus">{{ autoSyncStatus }}</div>
+                <div class="rp-meta-line" v-if="!(config.userInfo && config.userInfo.uid)">未登录，请在配置页登录</div>
+                <div class="rp-meta-line" v-else-if="dictBackupInfo" :title="`上次同步：${dictBackupInfo.date_update_string}，共 ${dictBackupInfo.word_count} 条`">
+                  {{ dictBackupInfo.date_update_string }} · {{ dictBackupInfo.word_count }} 条
+                </div>
+                <div class="rp-meta-line" v-else>未同步过</div>
+                <div class="rp-meta-line" v-if="autoSyncStatus">{{ autoSyncStatus }}</div>
 
-              <div class="rp-grid cols-1 mt-1">
-                <div
-                  class="btn btn-green rp-btn"
-                  :class="{ disabled: syncDiffLoading }"
-                  @click="compareCurrentDictWithRemote"
-                >{{ syncDiffLoading ? '对比中…' : '对比差异后同步' }}</div>
-              </div>
-              <div class="rp-more-toggle" @click="panelOpen.syncMore = !panelOpen.syncMore">
-                更多同步方式 {{ panelOpen.syncMore ? '▴' : '▾' }}
-              </div>
-              <div class="rp-grid cols-1 rp-stack" v-show="panelOpen.syncMore">
-                <div class="btn btn-primary rp-btn" @click="syncCurrentDict">本地 + 云：增量添加</div>
-                <div class="btn btn-primary rp-btn" @click="syncUploadCurrentDict">本地 → 云：覆盖云端</div>
-                <div class="btn btn-primary rp-btn" @click="syncDownloadCurrentDict">本地 ← 云：覆盖本地</div>
-              </div>
+                <div class="rp-grid cols-1 mt-1">
+                  <div
+                    class="btn btn-green rp-btn"
+                    :class="{ disabled: syncDiffLoading }"
+                    @click="compareCurrentDictWithRemote"
+                  >{{ syncDiffLoading ? '对比中…' : '对比差异后同步' }}</div>
+                </div>
+                <div class="rp-more-toggle" @click="panelOpen.syncMore = !panelOpen.syncMore">
+                  更多同步方式 {{ panelOpen.syncMore ? '▴' : '▾' }}
+                </div>
+                <div class="rp-grid cols-1 rp-stack" v-show="panelOpen.syncMore">
+                  <div class="btn btn-primary rp-btn" @click="syncCurrentDict">本地 + 云：增量添加</div>
+                  <div class="btn btn-primary rp-btn" @click="syncUploadCurrentDict">本地 → 云：覆盖云端</div>
+                  <div class="btn btn-primary rp-btn" @click="syncDownloadCurrentDict">本地 ← 云：覆盖本地</div>
+                </div>
+              </template>
+            </div>
+          </section>
 
-              <div class="rp-divider"></div>
-
-              <!-- 本地码表对比 -->
-              <div class="rp-sublabel">本地码表对比</div>
+          <!-- 3. 码表对比（默认折叠） -->
+          <section class="rp-section">
+            <div class="title rp-title" @click="panelOpen.compare = !panelOpen.compare">
+              <span>码表对比</span>
+              <span class="rp-caret">{{ panelOpen.compare ? '▾' : '▸' }}</span>
+            </div>
+            <div class="content rp-content" v-show="panelOpen.compare">
               <div class="rp-select-row">
                 <select v-model="compareFormat" class="rp-select" title="对比码表格式" @change="onCompareFormatChange">
                   <option value="auto">自动识别</option>
@@ -514,10 +536,69 @@
               </div>
               <div class="rp-sublabel">编码查重</div>
               <div class="rp-grid cols-2 mb-1">
-                <div class="btn btn-primary rp-btn" title="同一编码同时包含单字和词条" @click="checkSameCodeWithSingle('all')">与单字重码</div>
-                <div class="btn btn-primary rp-btn" title="同一编码出现 2 条及以上（不限单字/词条）" @click="checkSameCodeWithSingle('any')">全部重码</div>
-                <div class="btn btn-primary rp-btn" title="同码下所有单字排在词条前面" @click="checkSameCodeWithSingle('singleFirst')">单字在前</div>
-                <div class="btn btn-primary rp-btn" title="同码下存在词条排在单字前面" @click="checkSameCodeWithSingle('phraseFirst')">词在单字前</div>
+                <div
+                  :class="['btn rp-btn', sameCodeScope === 'any' ? 'btn-blue' : 'btn-primary']"
+                  title="同一编码出现 2 条及以上（不限单字/词条）"
+                  @click="selectSameCodeScope('any')"
+                >全部重码</div>
+                <div
+                  :class="['btn rp-btn', sameCodeScope === 'single' ? 'btn-blue' : 'btn-primary']"
+                  title="同一编码同时包含单字和词条，展开逐层筛选"
+                  @click="selectSameCodeScope('single')"
+                >与单字同码</div>
+              </div>
+              <div v-if="sameCodeScope === 'single'" class="rp-cascade mb-1">
+                <div class="rp-cascade-label">单字范围</div>
+                <div class="rp-grid cols-2 mb-1">
+                  <div
+                    :class="['btn rp-btn', sameCodeTier === '' ? 'btn-blue' : 'btn-primary']"
+                    title="不限常用字，包含词库全部单字"
+                    @click="selectSameCodeTier('')"
+                  >全部单字</div>
+                  <div
+                    :class="['btn rp-btn', sameCodeTier === 'all' ? 'btn-blue' : 'btn-primary']"
+                    title="常用字 1–1500"
+                    @click="selectSameCodeTier('all')"
+                  >全1500</div>
+                </div>
+                <div class="rp-grid cols-3 rp-grid-tight">
+                  <div
+                    v-for="item in COMMON_CHAR_TIERS"
+                    :key="item.value"
+                    :class="['btn rp-btn', sameCodeTier === item.value ? 'btn-blue' : 'btn-primary']"
+                    :title="item.title"
+                    @click="selectSameCodeTier(item.value)"
+                  >{{ item.label }}</div>
+                </div>
+
+                <div class="rp-cascade">
+                  <div class="rp-cascade-label">先后顺序</div>
+                  <div class="rp-grid cols-3 rp-grid-tight">
+                    <div
+                      v-for="item in COMMON_ORDER_MODES"
+                      :key="item.value"
+                      :class="['btn rp-btn', sameCodeOrder === item.value ? 'btn-blue' : 'btn-primary']"
+                      :title="item.title"
+                      @click="selectSameCodeOrder(item.value)"
+                    >{{ item.label }}</div>
+                  </div>
+
+                  <div v-if="sameCodeOrder === 'phraseFirst'" class="rp-cascade">
+                    <div
+                      class="rp-inline-check"
+                      title="过滤掉已有更短编码且单字已在词条前的同码组"
+                    >
+                      <input
+                        type="checkbox"
+                        v-model="onlyWithoutShorter"
+                        id="onlyWithoutShorter"
+                        @change="runSameCodeFilter"
+                      />
+                      <label class="checkbox" for="onlyWithoutShorter"></label>
+                      <label for="onlyWithoutShorter" style="cursor:pointer;">仅看无更短前置</label>
+                    </div>
+                  </div>
+                </div>
               </div>
               <div class="rp-sublabel">编码查错</div>
               <div class="rp-grid cols-2">
@@ -586,6 +667,7 @@ import {
   AUTO_SYNC_AFTER_SAVE_MS,
   AUTO_SYNC_INTERVAL_MS,
   DEFAULT_CONFIG,
+  DEFAULT_WORD_OPERATIONS,
   USER_DICT_FILE_NAME,
 } from '../../utils/constants'
 
@@ -593,6 +675,10 @@ const { tipDisplayText, showTip, setProgressTip, clearProgressTip, clearTips } =
 
 const config = ref({ ...DEFAULT_CONFIG })
 const listItemHeight = computed(() => getListItemMetrics(config.value.fontSize).itemHeight)
+const wordOps = computed(() => ({ ...DEFAULT_WORD_OPERATIONS, ...(config.value.wordOperations || {}) }))
+const showWordOperations = computed(() => (
+  wordOps.value.moveUpDown || wordOps.value.swapPriority || wordOps.value.edit || wordOps.value.delete
+))
 const isSysDark = ref(systemPrefersDark())
 const meta = ref(emptySessionMeta())
 const rawFileList = ref([])
@@ -605,9 +691,54 @@ const panelOpen = ref({
   selection: true,
   sync: true,
   syncMore: false,
+  compare: false,
   check: true,
   tools: true,
 })
+
+const COMMON_CHAR_TIERS = [
+  { value: 'top500', label: '前500', title: '常用字 1–500' },
+  { value: 'mid500', label: '中500', title: '常用字 501–1000' },
+  { value: 'tail500', label: '后500', title: '常用字 1001–1500' },
+]
+const COMMON_ORDER_MODES = [
+  { value: 'all', label: '不限', title: '单字与词条同码（不限先后）' },
+  { value: 'singleFirst', label: '字在前', title: '同码下目标单字均排在词条前面' },
+  { value: 'phraseFirst', label: '词在前', title: '同码下存在词条排在目标单字前面' },
+]
+const sameCodeScope = ref('') // '' | 'any' | 'single'
+const sameCodeTier = ref('') // '' | 'all' | 'top500' | 'mid500' | 'tail500'
+const sameCodeOrder = ref('all') // 'all' | 'singleFirst' | 'phraseFirst'
+const onlyWithoutShorter = ref(false)
+const isSameCodeMode = computed(() => sameCodeScope.value !== '')
+const isIndicatorListMode = ref(false)
+const hoveredSameCode = ref('')
+const showIndicatorColumn = computed(() => isSameCodeMode.value || (isIndicatorListMode.value && meta.value.isGroupMode))
+
+function clearSameCodeState() {
+  sameCodeScope.value = ''
+  sameCodeTier.value = ''
+  sameCodeOrder.value = 'all'
+  onlyWithoutShorter.value = false
+  isIndicatorListMode.value = false
+  hoveredSameCode.value = ''
+}
+
+function onWordMouseEnter(wordCode) {
+  if (isSameCodeMode.value && wordCode) {
+    hoveredSameCode.value = wordCode
+  }
+}
+
+function onWordMouseLeave(wordCode) {
+  if (hoveredSameCode.value === wordCode) {
+    hoveredSameCode.value = ''
+  }
+}
+
+function isSameCodeHovered(wordCode) {
+  return isSameCodeMode.value && Boolean(wordCode) && hoveredSameCode.value === wordCode
+}
 
 const COMPARE_FMT_LABELS = {
   yaml: 'Rime YAML',
@@ -755,6 +886,7 @@ async function loadDict(fileName = null) {
     if (seq !== loadDictSeq) return
     meta.value = nextMeta
     compareMeta.value = null
+    clearSameCodeState()
     word.value = ''
     lastChosenRowIndex = null
     lastChosenGroupIndex = null
@@ -762,6 +894,10 @@ async function loadDict(fileName = null) {
     checkFileBackupExistence()
     if (meta.value.fileName === USER_DICT_FILE_NAME) {
       scheduleAutoSync(2000)
+    } else {
+      syncDiffVisible.value = false
+      panelOpen.value.syncMore = false
+      autoSyncStatus.value = ''
     }
   } catch (err) {
     if (seq !== loadDictSeq) return
@@ -973,6 +1109,7 @@ async function selectAll() {
 async function resetInputs() {
   word.value = ''
   code.value = ''
+  clearSameCodeState()
   lastChosenRowIndex = null
   lastChosenGroupIndex = null
   meta.value = await invoke('refresh_view', { session: 'main' })
@@ -989,6 +1126,7 @@ async function addNewWord() {
     return
   }
   try {
+    clearSameCodeState()
     meta.value = await invoke('add_word', {
       session: 'main',
       word: word.value,
@@ -1005,6 +1143,7 @@ async function addNewWord() {
 }
 
 async function search() {
+  clearSameCodeState()
   lastChosenRowIndex = null
   lastChosenGroupIndex = null
   meta.value = await invoke('search_words', {
@@ -1021,11 +1160,13 @@ function enterKeyPressed() {
 }
 
 async function deleteSingleWord(wordId) {
+  clearSameCodeState()
   meta.value = await invoke('delete_word', { session: 'main', wordId })
   if (config.value.autoDeployOnDelete) await saveCurrentDict()
 }
 
 async function deleteSelected() {
+  clearSameCodeState()
   meta.value = await invoke('delete_selected', { session: 'main' })
   lastChosenRowIndex = null
   lastChosenGroupIndex = null
@@ -1057,6 +1198,7 @@ async function confirmEditWord(draft) {
 
 async function setGroupId(groupIndex) {
   editingGroupId.value = null
+  clearSameCodeState()
   meta.value = await invoke('set_active_group', { session: 'main', groupIndex })
   resetScroll()
 }
@@ -1085,35 +1227,82 @@ async function moveGroup(groupId, direction) {
 }
 
 async function sortDict() {
+  clearSameCodeState()
   meta.value = await invoke('sort_dict', { session: 'main' })
   showTip('排序完成')
 }
 
 async function addCommonPriority() {
+  clearSameCodeState()
   meta.value = await invoke('add_common_priority', { session: 'main' })
   showTip('已添加通用权重')
 }
 
 async function checkRepetition(filterSingle, withAll) {
+  clearSameCodeState()
+  isIndicatorListMode.value = meta.value.isGroupMode
   meta.value = await invoke('check_repetition', { session: 'main', filterSingle, withAll })
   resetScroll()
 }
 
-const SAME_CODE_MODE_LABELS = {
-  all: '与单字重码',
-  any: '全部重码',
-  singleFirst: '单字在前',
-  phraseFirst: '词在单字前',
+const TIER_LABELS = {
+  all: '全1500',
+  top500: '前500',
+  mid500: '中500',
+  tail500: '后500',
 }
 
-async function checkSameCodeWithSingle(mode = 'all') {
-  meta.value = await invoke('check_same_code_with_single', { session: 'main', mode })
+async function runSameCodeFilter() {
+  if (!sameCodeScope.value) return
+  isIndicatorListMode.value = false
+  hoveredSameCode.value = ''
+  const isAny = sameCodeScope.value === 'any'
+  const mode = isAny ? 'any' : sameCodeOrder.value
+  const commonTier = !isAny && sameCodeTier.value ? sameCodeTier.value : null
+  const withoutShorter = !isAny && mode === 'phraseFirst' && onlyWithoutShorter.value
+  meta.value = await invoke('check_same_code_with_single', {
+    session: 'main',
+    mode,
+    commonTier,
+    onlyWithoutShorter: withoutShorter,
+  })
   resetScroll()
-  const label = SAME_CODE_MODE_LABELS[mode] || '编码查重'
-  showTip(meta.value.viewWordCount > 0 ? `${label}：共 ${meta.value.viewWordCount} 条` : `${label}：未找到`, 2500)
+  const parts = [isAny ? '全部重码' : '与单字同码']
+  if (commonTier) parts.push(TIER_LABELS[commonTier] || commonTier)
+  if (!isAny && mode !== 'all') {
+    parts.push(mode === 'singleFirst' ? '字在前' : '词在前')
+  }
+  if (withoutShorter) parts.push('仅无更短前置')
+  const title = parts.join(' · ')
+  showTip(meta.value.viewWordCount > 0 ? `${title}：共 ${meta.value.viewWordCount} 条` : `${title}：未找到`, 2500)
+}
+
+async function selectSameCodeScope(scope) {
+  if (sameCodeScope.value !== scope) {
+    sameCodeScope.value = scope
+    sameCodeTier.value = ''
+    sameCodeOrder.value = 'all'
+    onlyWithoutShorter.value = false
+  }
+  await runSameCodeFilter()
+}
+
+async function selectSameCodeTier(tier) {
+  sameCodeTier.value = tier
+  await runSameCodeFilter()
+}
+
+async function selectSameCodeOrder(order) {
+  sameCodeOrder.value = order
+  if (order !== 'phraseFirst') {
+    onlyWithoutShorter.value = false
+  }
+  await runSameCodeFilter()
 }
 
 async function checkErrorWords(single) {
+  clearSameCodeState()
+  isIndicatorListMode.value = meta.value.isGroupMode
   meta.value = await invoke('check_error_words', { session: 'main', single })
   resetScroll()
 }
@@ -1156,6 +1345,7 @@ async function moveWordsToTargetDict() {
       session: 'main',
       groupIndex: dropdownActiveGroupIndex.value,
     })
+    clearSameCodeState()
     showTip('移动成功')
     resetDropList()
   } catch (err) {
@@ -1222,7 +1412,7 @@ function ensureLoggedIn() {
 
 async function checkFileBackupExistence() {
   const u = config.value.userInfo
-  if (!u || !u.token || !meta.value.fileName) {
+  if (!u || !u.token || meta.value.fileName !== USER_DICT_FILE_NAME) {
     dictBackupInfo.value = null
     return
   }
@@ -1280,6 +1470,7 @@ async function updateExtraDict() {
   setProgressTip('正在下载线上扩展词库...')
   try {
     meta.value = await invoke('update_extra_dict')
+    clearSameCodeState()
     resetScroll()
     showTip('已更新并保存扩展词库文件')
   } catch (err) {
@@ -1336,6 +1527,7 @@ async function syncDownloadCurrentDict() {
       showTip('该词库未同步过')
     } else {
       meta.value = res
+      clearSameCodeState()
       resetScroll()
       showTip('已用云端覆盖本地（请保存）')
     }
@@ -1349,6 +1541,7 @@ async function syncCurrentDict() {
   try {
     const res = await invoke('sync_increase', { useCached: syncDiffVisible.value })
     meta.value = res.meta
+    clearSameCodeState()
     closeSyncDiffPanel()
     checkFileBackupExistence()
     if (!res.hadRemote) showTip('该词库以前未同步过，已上传')
