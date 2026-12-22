@@ -345,11 +345,14 @@ mod tests {
         assert_eq!(d.groups[0].dict[1].note, "备注");
         let out = d.serialize_yaml();
         assert!(out.contains("## 5\t汽车"));
-        assert!(out.contains("\t1001"));
-        assert!(out.contains("\t1002"));
+        assert!(out.contains("朗逸\tyvqk\t\t\t1001"));
+        assert!(out.contains("验车\tcwlg\t20\t备注\t1002"));
+        assert!(!out.contains("朗逸\tyvqk\t1001"));
         let d2 = Dict::parse_yaml(&out, "wubi86_jidian_extra.dict.yaml", "", false).unwrap();
         assert_eq!(d2.groups[0].dict[0].id, 1001);
+        assert_eq!(d2.groups[0].dict[0].note, "");
         assert_eq!(d2.groups[0].dict[1].id, 1002);
+        assert_eq!(d2.groups[0].dict[1].note, "备注");
     }
 
     fn test_parse_and_serialize_yaml_grouped() {

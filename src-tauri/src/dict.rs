@@ -27,7 +27,7 @@ impl Word {
         self.to_yaml_line_opts(out, false);
     }
 
-    /// `persist_id`：扩展词库写入第 5 列远程 id（Rime 仅认前 4 列，会忽略）。
+    /// `persist_id`：扩展词库把远程 id 写在第 5 列。第 4 列始终是备注，即使备注为空也留出这一列。
     pub fn to_yaml_line_opts(&self, out: &mut String, persist_id: bool) {
         out.push_str(&self.word);
         out.push('\t');
