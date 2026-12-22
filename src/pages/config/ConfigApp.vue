@@ -516,6 +516,76 @@
         </section>
       </template>
 
+      <!-- 更新 -->
+      <template v-if="activeCategory === 'update'">
+        <section>
+          <div class="about-hero">
+            <img class="about-icon" src="/assets/img/appIcon/appIcon.png" alt="五笔码表助手" />
+            <div class="about-hero-text">
+              <h2>检查更新</h2>
+              <div class="about-version">
+                当前版本 v{{ appVersion }}<span v-if="tauriVersion"> · Tauri {{ tauriVersion }}</span>
+              </div>
+              <div class="about-desc">从 GitHub Release 比对最新正式版，需手动检查与下载。</div>
+            </div>
+          </div>
+        </section>
+        <section>
+          <div class="section-title">
+            <h3>版本信息</h3>
+          </div>
+          <div class="section-content">
+            <div class="about-update">
+              <div class="about-update-actions">
+                <div
+                  :class="['btn btn-primary btn-sm', { disabled: updateChecking }]"
+                  @click="!updateChecking && checkAppUpdate()"
+                >{{ updateChecking ? '检查中…' : '检查更新' }}</div>
+                <a
+                  href="#"
+                  class="about-update-link"
+                  @click.prevent="openExternal('https://github.com/KyleBing/wubi-dict-editor-tauri/releases')"
+                >GitHub Releases</a>
+              </div>
+              <div v-if="updateMessage" :class="['about-update-msg', updateMsgTone]">{{ updateMessage }}</div>
+              <template v-if="updateResult">
+                <div class="about-list mt-1">
+                  <div class="about-row">
+                    <span class="about-key">当前版本</span>
+                    <span class="about-val about-mono">v{{ updateResult.currentVersion }}</span>
+                  </div>
+                  <div class="about-row">
+                    <span class="about-key">最新版本</span>
+                    <span class="about-val about-mono">v{{ updateResult.latestVersion }}</span>
+                  </div>
+                  <div class="about-row" v-if="updateResult.publishedAt">
+                    <span class="about-key">发布时间</span>
+                    <span class="about-val">{{ formatReleaseTime(updateResult.publishedAt) }}</span>
+                  </div>
+                </div>
+                <div v-if="updateResult.hasUpdate" class="about-update-actions mt-1">
+                  <div
+                    class="btn btn-blue btn-sm"
+                    @click="openExternal(updateResult.releaseUrl)"
+                  >打开发布页</div>
+                  <div
+                    v-if="updateResult.downloadUrl"
+                    class="btn btn-green btn-sm"
+                    :title="updateResult.downloadName || ''"
+                    @click="openExternal(updateResult.downloadUrl)"
+                  >下载安装包</div>
+                </div>
+                <pre
+                  v-if="updateResult.hasUpdate && updateResult.notes"
+                  class="about-update-notes"
+                >{{ updateResult.notes }}</pre>
+              </template>
+              <div class="about-update-hint">不会自动弹窗提醒。发版依赖 GitHub Actions（推送 <span class="about-mono">v*</span> 标签）。</div>
+            </div>
+          </div>
+        </section>
+      </template>
+
       <div class="login-tip mt-2" v-if="loginTip && activeCategory !== 'sync'">{{ loginTip }}</div>
     </div>
 </template>
@@ -537,6 +607,7 @@ const categories = [
   { id: 'behavior', label: '操作' },
   { id: 'appearance', label: '外观' },
   { id: 'sync', label: '同步' },
+  { id: 'update', label: '更新' },
   { id: 'about', label: '关于' },
 ]
 const aboutLinks = [
@@ -556,9 +627,44 @@ function resolveCategory(tab) {
 const config = ref(JSON.parse(JSON.stringify(DEFAULT_CONFIG)))
 const configLoaded = ref(false)
 const activeCategory = ref(resolveCategory(new URLSearchParams(window.location.search).get('tab')))
-const appVersion = ref('2.0.0')
+const appVersion = ref('2.0.1')
 const tauriVersion = ref('')
+const updateChecking = ref(false)
+const updateResult = ref(null)
+const updateMessage = ref('')
+const updateMsgTone = ref('') // '' | 'ok' | 'warn' | 'err'
 const isSysDark = ref(systemPrefersDark())
+
+function formatReleaseTime(iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  const pad = n => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+async function checkAppUpdate() {
+  updateChecking.value = true
+  updateMessage.value = ''
+  updateMsgTone.value = ''
+  updateResult.value = null
+  try {
+    const res = await invoke('check_app_update')
+    updateResult.value = res
+    if (res.hasUpdate) {
+      updateMessage.value = `发现新版本 v${res.latestVersion}，可前往 GitHub 手动下载安装。`
+      updateMsgTone.value = 'warn'
+    } else {
+      updateMessage.value = `已是最新版本 v${res.latestVersion}`
+      updateMsgTone.value = 'ok'
+    }
+  } catch (err) {
+    updateMessage.value = parseErrorMessage(err, '检查更新失败')
+    updateMsgTone.value = 'err'
+  } finally {
+    updateChecking.value = false
+  }
+}
 const isDarkTheme = computed(() => {
   if (config.value.theme === 'black') return true
   if (config.value.theme === 'white') return false
@@ -890,6 +996,12 @@ watch(
   },
   { deep: true }
 )
+
+watch(activeCategory, (tab, prev) => {
+  if (tab === 'update' && tab !== prev && !updateChecking.value) {
+    checkAppUpdate()
+  }
+}, { immediate: true })
 
 onMounted(async () => {
   if (window.matchMedia) {

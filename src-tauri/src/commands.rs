@@ -1,4 +1,4 @@
-use ahash::AHashSet;
+use ahash::{AHashMap, AHashSet};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -6,13 +6,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::analyze::{
+    analyze_compound_splits, compound_indicator, filter_hits_by_kind, CompoundAnalysisReport,
+    SPLIT_KIND_TWO_WORDS, SPLIT_KIND_WORD_CHAR,
+};
 use crate::api::{self, ApiResponse};
 use crate::config::{
     self, apply_rime, get_app_config_dir, get_rime_config_dir, get_rime_exec_dir,
     get_shortcut_homes, list_dict_files, normalize_configured_exec_dir, read_config_file,
     sync_base_file_path, sync_revision_file_path, write_config_file, AppConfig, ApplyRimeResult,
-    FileNamePair, ShortcutHomes, CONFIG_DICT_MAP_FILE_NAME, SYNC_MAX_WORD_COUNT,
-    USER_DICT_FILE_NAME,
+    FileNamePair, ShortcutHomes, CONFIG_DICT_MAP_FILE_NAME, EXTRA_DICT_FILE_NAME,
+    SYNC_MAX_WORD_COUNT, USER_DICT_FILE_NAME,
 };
 use crate::dict::{search_same_code_in_all_dicts, Dict, GroupMeta, SameCodeHit, Word, WordGroup};
 use crate::dict_map::DictMap;
@@ -248,7 +252,12 @@ pub async fn load_main_dict_file(
         let content = fs::read_to_string(&full_path)
             .map_err(|e| format!("读取码表失败 ({target_name}): {e}"))?;
         let full_path_str = full_path.to_string_lossy().to_string();
-        let dict = Dict::parse_yaml(&content, &target_name, &full_path_str, false)?;
+        let mut dict = Dict::parse_yaml(&content, &target_name, &full_path_str, false)?;
+        // 扩展词库：合并同 category_id 的碎片分组，并写回文件
+        if target_name == EXTRA_DICT_FILE_NAME && dict.coalesce_groups_by_id() {
+            let yaml = dict.serialize_yaml();
+            let _ = fs::write(&full_path, &yaml);
+        }
 
         // 打开用户词库时若还没有基线，记一份当前内容
         if target_name == USER_DICT_FILE_NAME {
@@ -454,12 +463,29 @@ pub fn select_all(state: State<'_, AppState>, session: String) -> SessionMeta {
 }
 
 #[tauri::command]
+pub fn select_group(state: State<'_, AppState>, session: String, group_index: i64) -> SessionMeta {
+    let mut guard = state.inner.lock().unwrap();
+    let s = AppState::session_mut(&mut guard, &session);
+    s.select_group(group_index);
+    s.meta()
+}
+
+#[tauri::command]
 pub fn select_clear(state: State<'_, AppState>, session: String) -> SessionMeta {
     let mut guard = state.inner.lock().unwrap();
     let s = AppState::session_mut(&mut guard, &session);
     s.selection.clear();
     s.bump();
     s.meta()
+}
+
+#[tauri::command]
+pub fn get_selected_word_ids(state: State<'_, AppState>, session: String) -> Vec<u64> {
+    let guard = state.inner.lock().unwrap();
+    let s = AppState::session_ref(&guard, &session);
+    let mut ids: Vec<u64> = s.selection.iter().copied().collect();
+    ids.sort_unstable();
+    ids
 }
 
 #[tauri::command]
@@ -671,6 +697,85 @@ pub async fn check_error_words(
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CompoundAnalyzeResult {
+    pub report: CompoundAnalysisReport,
+    pub meta: SessionMeta,
+}
+
+/// 词库分析：词条是否可由两个已有词条组成，并标注拆分词是否为其编码首位。
+/// 语料 = 配置主词库 + 其 header `import_tables` 中的五笔词库。
+/// `min_score`: 0=不限首位, 1=至少单侧首位, 2=双侧首位。
+/// `split_kind`: `twoWords` | `wordChar` | `all`（默认 all）。
+/// `exclude_group_names`: 这些分组不作为被拆分对象（仍计入语料）。
+#[tauri::command]
+pub async fn analyze_compound_entries(
+    state: State<'_, AppState>,
+    session: String,
+    min_score: Option<u8>,
+    split_kind: Option<String>,
+    exclude_group_names: Option<Vec<String>>,
+) -> Result<CompoundAnalyzeResult, String> {
+    let min_score = min_score.unwrap_or(0).min(2);
+    let split_kind = split_kind.unwrap_or_else(|| "all".to_string());
+    let exclude_group_names = exclude_group_names.unwrap_or_default();
+    let inner = state.inner.clone();
+    tokio::task::spawn_blocking(move || -> Result<CompoundAnalyzeResult, String> {
+        let (cfg, main_opt, current_opt) = {
+            let guard = inner.lock().unwrap();
+            let current = AppState::session_ref(&guard, &session).dict.clone();
+            (guard.config.clone(), guard.dict_main.clone(), current)
+        };
+        let rime_dir = get_rime_config_dir(&cfg);
+        let main_name = if cfg.main_dict_file_name.is_empty() {
+            "wubi86_jidian.dict.yaml".to_string()
+        } else {
+            cfg.main_dict_file_name.clone()
+        };
+        let report = analyze_compound_splits(
+            &rime_dir,
+            &main_name,
+            main_opt.as_ref(),
+            current_opt.as_ref(),
+            &exclude_group_names,
+        )?;
+
+        // 按拆分方式筛选后，再按词面取最优（同分时优先两词）
+        let filtered = filter_hits_by_kind(&report.hits, &split_kind);
+        let mut indicators: AHashMap<String, String> = AHashMap::new();
+        let mut scores: AHashMap<String, u8> = AHashMap::new();
+        for hit in filtered {
+            let ind = compound_indicator(hit);
+            let prefer_two = hit.split_kind == SPLIT_KIND_TWO_WORDS;
+            let replace = match scores.get(&hit.word) {
+                None => true,
+                Some(&s) if hit.first_rank_score > s => true,
+                Some(&s) if hit.first_rank_score == s && prefer_two => true,
+                _ => false,
+            };
+            if replace {
+                scores.insert(hit.word.clone(), hit.first_rank_score);
+                indicators.insert(hit.word.clone(), ind);
+            }
+        }
+
+        let exclude_set: AHashSet<String> = exclude_group_names.into_iter().collect();
+        let title_kind = match split_kind.as_str() {
+            x if x == SPLIT_KIND_TWO_WORDS => "两词",
+            x if x == SPLIT_KIND_WORD_CHAR => "词+字",
+            _ => "可拆分",
+        };
+        let mut guard = inner.lock().unwrap();
+        let s = AppState::session_mut(&mut guard, &session);
+        s.apply_compound_split(&indicators, min_score, &scores, &exclude_set, title_kind);
+        let meta = s.meta();
+        Ok(CompoundAnalyzeResult { report, meta })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CorrectReport {
     pub corrected: usize,
     pub failed: usize,
@@ -848,14 +953,50 @@ pub fn rename_group(state: State<'_, AppState>, group_id: u64, name: String) -> 
     Ok(s.meta())
 }
 
+fn with_active_group_follow(
+    s: &mut crate::state::DictSession,
+    mutate: impl FnOnce(&mut crate::dict::Dict) -> bool,
+) {
+    let active_id = s.dict.as_ref().and_then(|dict| {
+        if s.active_group_index >= 0 {
+            dict.groups.get(s.active_group_index as usize).map(|g| g.id)
+        } else {
+            None
+        }
+    });
+    let new_active = {
+        let Some(dict) = s.dict.as_mut() else { return };
+        if !mutate(dict) {
+            return;
+        }
+        active_id.and_then(|id| dict.groups.iter().position(|g| g.id == id))
+    };
+    if let Some(idx) = new_active {
+        s.active_group_index = idx as i64;
+    }
+    s.rebuild_all_view();
+    s.bump();
+}
+
 #[tauri::command]
 pub fn move_group(state: State<'_, AppState>, group_id: u64, direction: String) -> Result<SessionMeta, String> {
     let mut guard = state.inner.lock().unwrap();
     let s = &mut guard.main_session;
-    let d = s.dict.as_mut().ok_or("未载入码表")?;
-    d.move_group(group_id, &direction);
-    s.rebuild_all_view();
-    s.bump();
+    if s.dict.is_none() {
+        return Err("未载入码表".to_string());
+    }
+    with_active_group_follow(s, |d| d.move_group(group_id, &direction));
+    Ok(s.meta())
+}
+
+#[tauri::command]
+pub fn reorder_group(state: State<'_, AppState>, group_id: u64, to_index: usize) -> Result<SessionMeta, String> {
+    let mut guard = state.inner.lock().unwrap();
+    let s = &mut guard.main_session;
+    if s.dict.is_none() {
+        return Err("未载入码表".to_string());
+    }
+    with_active_group_follow(s, |d| d.reorder_group(group_id, to_index));
     Ok(s.meta())
 }
 
@@ -1025,6 +1166,37 @@ pub struct TargetDictInfo {
 pub async fn load_target_dict(state: State<'_, AppState>, file_name: String) -> Result<TargetDictInfo, String> {
     let inner = state.inner.clone();
     tokio::task::spawn_blocking(move || -> Result<TargetDictInfo, String> {
+        // 优先用内存中的码表（含未保存的新增/改名分组），避免移动目标列表落后于当前编辑状态
+        {
+            let mut guard = inner.lock().unwrap();
+            let live = guard
+                .main_session
+                .dict
+                .as_ref()
+                .filter(|d| d.file_name == file_name)
+                .or_else(|| {
+                    guard
+                        .tool_session
+                        .dict
+                        .as_ref()
+                        .filter(|d| d.file_name == file_name)
+                })
+                .cloned();
+            if let Some(d) = live {
+                let info = TargetDictInfo {
+                    file_name: d.file_name.clone(),
+                    is_group_mode: d.is_group_mode,
+                    groups: if d.is_group_mode {
+                        d.group_metas()
+                    } else {
+                        Vec::new()
+                    },
+                };
+                guard.target_dict = Some(d);
+                return Ok(info);
+            }
+        }
+
         let cfg = inner.lock().unwrap().config.clone();
         let path = get_rime_config_dir(&cfg).join(&file_name);
         let content = fs::read_to_string(&path).map_err(|e| format!("读取目标码表失败: {e}"))?;
@@ -2168,6 +2340,8 @@ struct ExtraWordRow {
     id: u64,
     category_id: u64,
     category_name: String,
+    #[serde(default)]
+    sort_id: i64,
     code: String,
     word: String,
     #[serde(default)]
@@ -2200,9 +2374,16 @@ pub async fn update_extra_dict(
 
     let mut rows: Vec<ExtraWordRow> =
         serde_json::from_value(res.data).map_err(|e| format!("解析扩展词库失败: {e}"))?;
-    rows.sort_by_key(|r| r.category_id);
+    // 按分类排序序号汇总；同一 sort_id 下再按 category_id，避免词条 id 交错拆成零散分组
+    rows.sort_by(|a, b| {
+        a.sort_id
+            .cmp(&b.sort_id)
+            .then(a.category_id.cmp(&b.category_id))
+            .then(a.id.cmp(&b.id))
+    });
 
     let mut groups: Vec<WordGroup> = Vec::new();
+    let mut group_index: AHashMap<u64, usize> = AHashMap::new();
     for r in rows {
         let prio = match &r.priority {
             Value::Null => String::new(),
@@ -2217,12 +2398,11 @@ pub async fn update_extra_dict(
             note: r.comment.unwrap_or_default(),
             indicator: String::new(),
         };
-        if let Some(last) = groups.last_mut() {
-            if last.group_name == r.category_name {
-                last.dict.push(w);
-                continue;
-            }
+        if let Some(&idx) = group_index.get(&r.category_id) {
+            groups[idx].dict.push(w);
+            continue;
         }
+        group_index.insert(r.category_id, groups.len());
         groups.push(WordGroup {
             id: r.category_id,
             group_name: r.category_name,
@@ -2235,9 +2415,23 @@ pub async fn update_extra_dict(
         let cfg = g.config.clone();
         let s = &mut g.main_session;
         let d = s.dict.as_mut().ok_or("未载入码表")?;
+        if d.file_name != EXTRA_DICT_FILE_NAME {
+            return Err("请先打开扩展词库再更新".to_string());
+        }
+        let mut max_word_id = 0u64;
+        let mut max_group_id = 0u64;
+        for g in &groups {
+            max_group_id = max_group_id.max(g.id);
+            for w in &g.dict {
+                max_word_id = max_word_id.max(w.id);
+            }
+        }
         d.is_group_mode = true;
         d.groups = groups;
         d.words.clear();
+        let _ = d.coalesce_groups_by_id();
+        d.last_index = max_word_id.saturating_add(1);
+        d.last_group_index = max_group_id.saturating_add(1);
         d.invalidate_indexes();
         let yaml = d.serialize_yaml();
         let fname = d.file_name.clone();
@@ -2251,6 +2445,177 @@ pub async fn update_extra_dict(
     fs::write(get_rime_config_dir(&cfg).join(&file_name), yaml)
         .map_err(|e| format!("保存扩展词库失败: {e}"))?;
     if cfg.auto_deploy_on_save {
+        let _ = apply_rime(&cfg);
+    }
+    Ok(meta)
+}
+
+fn user_is_admin(user_info: &Option<Value>) -> bool {
+    let Some(u) = user_info else {
+        return false;
+    };
+    if u.get("role").and_then(|v| v.as_str()) == Some("admin") {
+        return true;
+    }
+    matches!(u.get("group_id").or_else(|| u.get("groupId")), Some(v) if v.as_i64() == Some(1) || v.as_u64() == Some(1))
+}
+
+fn parse_priority_i64(s: &str) -> i64 {
+    s.trim().parse::<i64>().unwrap_or(0)
+}
+
+/// 管理员：修改扩展词库词条（先改线上，再改本地并保存）
+#[tauri::command]
+pub async fn extra_word_modify(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: u64,
+    word: String,
+    code: String,
+    priority: String,
+    note: String,
+    category_id: Option<u64>,
+) -> Result<SessionMeta, String> {
+    let (base_url, user_info, cat_id) = {
+        let g = state.inner.lock().unwrap();
+        if !user_is_admin(&g.config.user_info) {
+            return Err("需要管理员权限".to_string());
+        }
+        let d = g.main_session.dict.as_ref().ok_or("未载入码表")?;
+        if d.file_name != EXTRA_DICT_FILE_NAME {
+            return Err("仅扩展词库支持线上修改".to_string());
+        }
+        let resolved_cat = category_id.or_else(|| {
+            for g in &d.groups {
+                if g.dict.iter().any(|w| w.id == id) {
+                    return Some(g.id);
+                }
+            }
+            None
+        });
+        (
+            g.config.base_url.clone(),
+            g.config.user_info.clone(),
+            resolved_cat.ok_or_else(|| "找不到词条所属分类".to_string())?,
+        )
+    };
+
+    let body = json!({
+        "id": id,
+        "word": word,
+        "code": code,
+        "priority": parse_priority_i64(&priority),
+        "comment": note,
+        "category_id": cat_id,
+        "up": 0,
+        "down": 0,
+    });
+    let res = api::request_json(
+        &state.http,
+        Method::PUT,
+        &base_url,
+        "word/modify",
+        user_info.as_ref(),
+        None,
+        Some(&body),
+    )
+    .await
+    .map_err(|e| e.message)?;
+    handle_renewed(&app, &state, &res);
+    if !res.success {
+        return Err(if res.message.is_empty() {
+            "线上修改失败".to_string()
+        } else {
+            res.message
+        });
+    }
+
+    let (cfg, yaml, meta) = {
+        let mut g = state.inner.lock().unwrap();
+        let cfg = g.config.clone();
+        let s = &mut g.main_session;
+        {
+            let d = s.dict.as_mut().ok_or("未载入码表")?;
+            if !d.update_word(id, word, code, priority, note) {
+                return Err("本地未找到该词条".to_string());
+            }
+            // 若传入了分类且与当前组不同，可在后续扩展挪组；此处保持原组
+        }
+        s.rebuild_all_view();
+        s.bump();
+        let yaml = s.dict.as_ref().unwrap().serialize_yaml();
+        let meta = s.meta();
+        (cfg, yaml, meta)
+    };
+    fs::write(get_rime_config_dir(&cfg).join(EXTRA_DICT_FILE_NAME), yaml)
+        .map_err(|e| format!("保存本地扩展词库失败: {e}"))?;
+    if cfg.auto_deploy_on_save || cfg.auto_deploy_on_edit {
+        let _ = apply_rime(&cfg);
+    }
+    Ok(meta)
+}
+
+/// 管理员：删除扩展词库词条（先删线上，再删本地并保存）
+#[tauri::command]
+pub async fn extra_words_delete(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ids: Vec<u64>,
+) -> Result<SessionMeta, String> {
+    if ids.is_empty() {
+        return Err("未选择词条".to_string());
+    }
+    let (base_url, user_info) = {
+        let g = state.inner.lock().unwrap();
+        if !user_is_admin(&g.config.user_info) {
+            return Err("需要管理员权限".to_string());
+        }
+        let d = g.main_session.dict.as_ref().ok_or("未载入码表")?;
+        if d.file_name != EXTRA_DICT_FILE_NAME {
+            return Err("仅扩展词库支持线上删除".to_string());
+        }
+        (g.config.base_url.clone(), g.config.user_info.clone())
+    };
+
+    let body = json!({ "ids": ids });
+    let res = api::request_json(
+        &state.http,
+        Method::DELETE,
+        &base_url,
+        "word/delete",
+        user_info.as_ref(),
+        None,
+        Some(&body),
+    )
+    .await
+    .map_err(|e| e.message)?;
+    handle_renewed(&app, &state, &res);
+    if !res.success {
+        return Err(if res.message.is_empty() {
+            "线上删除失败".to_string()
+        } else {
+            res.message
+        });
+    }
+
+    let id_set: AHashSet<u64> = ids.into_iter().collect();
+    let (cfg, yaml, meta) = {
+        let mut g = state.inner.lock().unwrap();
+        let cfg = g.config.clone();
+        let s = &mut g.main_session;
+        if let Some(d) = s.dict.as_mut() {
+            d.delete_words(&id_set);
+        }
+        s.selection.clear();
+        s.rebuild_all_view();
+        s.bump();
+        let yaml = s.dict.as_ref().unwrap().serialize_yaml();
+        let meta = s.meta();
+        (cfg, yaml, meta)
+    };
+    fs::write(get_rime_config_dir(&cfg).join(EXTRA_DICT_FILE_NAME), yaml)
+        .map_err(|e| format!("保存本地扩展词库失败: {e}"))?;
+    if cfg.auto_deploy_on_save || cfg.auto_deploy_on_delete {
         let _ = apply_rime(&cfg);
     }
     Ok(meta)
@@ -2725,4 +3090,17 @@ pub async fn run_auto_sync_user_dict(
 #[tauri::command]
 pub fn open_window(app: AppHandle, label: String) -> Result<(), String> {
     crate::open_or_focus_window(&app, &label)
+}
+
+/// 手动检查 GitHub Release 是否有新版本（不自动提醒、不自动下载）。
+#[tauri::command]
+pub async fn check_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<crate::update::UpdateCheckResult, String> {
+    let current = app
+        .package_info()
+        .version
+        .to_string();
+    crate::update::check_latest_release(&state.http, &current).await
 }

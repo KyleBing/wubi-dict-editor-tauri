@@ -100,6 +100,8 @@ pub enum ViewMode {
     SameCodeWithSingle,
     ErrorPhrase,
     ErrorSingle,
+    /// 可拆分词条分析（由两段已有词条组成）
+    CompoundSplit,
 }
 
 impl DictSession {
@@ -733,6 +735,91 @@ impl DictSession {
         self.bump();
     }
 
+    /// 按可拆分分析结果过滤当前码表；`indicators` 键为词面，值为指示文案。
+    /// `min_score`：0=全部, 1=至少单侧首位, 2=双侧首位。
+    /// `exclude_groups`：这些分组名不列入结果。
+    /// `title_kind`：列表分组标题前缀（如「两词」「词+字」「可拆分」）。
+    pub fn apply_compound_split(
+        &mut self,
+        indicators: &AHashMap<String, String>,
+        min_score: u8,
+        scores: &AHashMap<String, u8>,
+        exclude_groups: &AHashSet<String>,
+        title_kind: &str,
+    ) {
+        self.selection.clear();
+        self.active_group_index = -1;
+        self.last_view_mode = ViewMode::CompoundSplit;
+        self.view.clear();
+        self.view_word_count = 0;
+        let Some(dict) = self.dict.as_ref() else { return };
+
+        let mut hits: Vec<(Option<usize>, usize, u64, String)> = Vec::new();
+        let push_if = |w: &Word, og: Option<usize>, oi: usize, default_ind: &str, hits: &mut Vec<_>| {
+            let Some(score) = scores.get(w.word.as_str()).copied() else {
+                return;
+            };
+            if score < min_score {
+                return;
+            }
+            let ind = indicators
+                .get(w.word.as_str())
+                .cloned()
+                .unwrap_or_else(|| default_ind.to_string());
+            hits.push((og, oi, w.id, ind));
+        };
+
+        if dict.is_group_mode {
+            for (gi, g) in dict.groups.iter().enumerate() {
+                if exclude_groups.contains(&g.group_name) {
+                    continue;
+                }
+                for (wi, w) in g.dict.iter().enumerate() {
+                    push_if(w, Some(gi), wi, &g.group_name, &mut hits);
+                }
+            }
+            let title = match min_score {
+                2 => format!("{title_kind} · 双首位"),
+                1 => format!("{title_kind} · 含首位"),
+                _ => title_kind.to_string(),
+            };
+            self.view.push(ViewRef::Header {
+                group_id: 777_777,
+                group_index: 0,
+                custom_title: Some(title),
+                count: hits.len(),
+                editable: false,
+            });
+            for (idx, (og, oi, wid, ind)) in hits.into_iter().enumerate() {
+                self.view.push(ViewRef::Word {
+                    group_index: 0,
+                    index_in_group: idx,
+                    word_id: wid,
+                    orig_group: og,
+                    orig_index: oi,
+                    indicator_override: Some(ind),
+                });
+                self.view_word_count += 1;
+            }
+        } else {
+            for (wi, w) in dict.words.iter().enumerate() {
+                push_if(w, None, wi, "", &mut hits);
+            }
+            for (idx, (og, oi, wid, ind)) in hits.into_iter().enumerate() {
+                self.view.push(ViewRef::Word {
+                    group_index: -1,
+                    index_in_group: idx,
+                    word_id: wid,
+                    orig_group: og,
+                    orig_index: oi,
+                    indicator_override: Some(ind),
+                });
+                self.view_word_count += 1;
+            }
+        }
+        self.bump();
+    }
+
     pub fn move_word(&mut self, word_id: u64, direction: &str, switch_priority: bool) -> String {
         let Some(dict) = self.dict.as_mut() else {
             return "未载入词库".to_string();
@@ -817,6 +904,22 @@ impl DictSession {
         for r in &self.view {
             if let ViewRef::Word { word_id, .. } = r {
                 self.selection.insert(*word_id);
+            }
+        }
+        self.bump();
+    }
+
+    pub fn select_group(&mut self, group_index: i64) {
+        self.selection.clear();
+        let Some(dict) = self.dict.as_ref() else {
+            self.bump();
+            return;
+        };
+        if dict.is_group_mode {
+            if let Some(g) = dict.groups.get(group_index as usize) {
+                for w in &g.dict {
+                    self.selection.insert(w.id);
+                }
             }
         }
         self.bump();

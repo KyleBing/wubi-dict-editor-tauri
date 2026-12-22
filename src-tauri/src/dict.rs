@@ -24,17 +24,23 @@ pub struct Word {
 
 impl Word {
     pub fn to_yaml_line(&self, out: &mut String) {
+        self.to_yaml_line_opts(out, false);
+    }
+
+    /// `persist_id`：扩展词库写入第 5 列远程 id（Rime 仅认前 4 列，会忽略）。
+    pub fn to_yaml_line_opts(&self, out: &mut String, persist_id: bool) {
         out.push_str(&self.word);
         out.push('\t');
         out.push_str(&self.code);
-        if !self.note.is_empty() {
+        if persist_id || !self.note.is_empty() || !self.priority.is_empty() {
             out.push('\t');
             out.push_str(&self.priority);
             out.push('\t');
             out.push_str(&self.note);
-        } else if !self.priority.is_empty() {
-            out.push('\t');
-            out.push_str(&self.priority);
+            if persist_id {
+                out.push('\t');
+                out.push_str(&self.id.to_string());
+            }
         }
     }
 }
@@ -83,10 +89,11 @@ pub struct SameCodeHit {
 }
 
 #[inline]
-fn split_word_line(line: &str, t1: usize, id: u64) -> Word {
+fn split_word_line(line: &str, t1: usize, fallback_id: u64) -> Word {
     let bytes = line.as_bytes();
     let len = bytes.len();
     let word = line[..t1].to_string();
+    let mut id = fallback_id;
     let (code, priority, note) = match memchr(b'\t', &bytes[t1 + 1..]) {
         None => (line[t1 + 1..].to_string(), String::new(), String::new()),
         Some(rel2) => {
@@ -97,11 +104,19 @@ fn split_word_line(line: &str, t1: usize, id: u64) -> Word {
                 Some(rel3) => {
                     let t3 = t2 + 1 + rel3;
                     let priority = line[t2 + 1..t3].to_string();
-                    let note = match memchr(b'\t', &bytes[t3 + 1..]) {
-                        None => line[t3 + 1..len].to_string(),
-                        Some(rel4) => line[t3 + 1..t3 + 1 + rel4].to_string(),
-                    };
-                    (code, priority, note)
+                    match memchr(b'\t', &bytes[t3 + 1..]) {
+                        None => (code, priority, line[t3 + 1..len].to_string()),
+                        Some(rel4) => {
+                            let t4 = t3 + 1 + rel4;
+                            let note = line[t3 + 1..t4].to_string();
+                            // 第 5 列：远程/持久化 id（扩展词库）
+                            let id_str = line[t4 + 1..len].trim();
+                            if let Ok(parsed) = id_str.parse::<u64>() {
+                                id = parsed;
+                            }
+                            (code, priority, note)
+                        }
+                    }
                 }
             }
         }
@@ -114,6 +129,17 @@ fn split_word_line(line: &str, t1: usize, id: u64) -> Word {
         note,
         indicator: String::new(),
     }
+}
+
+/// 解析分组标题：`## 名称` 或 `## {categoryId}\t名称`（扩展词库持久化分类 id）
+fn parse_group_title(title_raw: &str, fallback_id: u64) -> (u64, String) {
+    let trimmed = title_raw.trim();
+    if let Some((id_s, name)) = trimmed.split_once('\t') {
+        if let Ok(id) = id_s.trim().parse::<u64>() {
+            return (id, name.trim().to_string());
+        }
+    }
+    (fallback_id, trimmed.to_string())
 }
 
 impl Dict {
@@ -195,13 +221,18 @@ impl Dict {
                         }
                     }
                     let title_start = if line_bytes.len() >= 3 { pos + 3 } else { pos + 2 };
-                    let title = body[title_start..line_end].trim().to_string();
+                    let title_raw = body[title_start..line_end].trim();
+                    let (gid, title) = parse_group_title(title_raw, last_group_index);
+                    if gid >= last_group_index {
+                        last_group_index = gid + 1;
+                    } else {
+                        last_group_index += 1;
+                    }
                     temp = Some(WordGroup {
-                        id: last_group_index,
+                        id: gid,
                         group_name: title,
                         dict: Vec::new(),
                     });
-                    last_group_index += 1;
                     last_item_is_empty = false;
                 } else if let Some(t1) = memchr(b'\t', line_bytes) {
                     let group = temp.get_or_insert_with(|| {
@@ -246,7 +277,13 @@ impl Dict {
                     dict.groups.push(g);
                 }
             }
-            dict.last_index = line_index;
+            let mut max_word_id = 0u64;
+            for g in &dict.groups {
+                for w in &g.dict {
+                    max_word_id = max_word_id.max(w.id);
+                }
+            }
+            dict.last_index = max_word_id.max(line_index) + 1;
             dict.last_group_index = last_group_index;
         }
 
@@ -379,9 +416,76 @@ impl Dict {
         }
     }
 
+    /// 按分组 id（无 id 时按名称）合并碎片分组，保留首次出现顺序。
+    /// 用于扩展词库：历史导出曾因 sort_id 重复导致同分类被拆成多段。
+    pub fn coalesce_groups_by_id(&mut self) -> bool {
+        if !self.is_group_mode || self.groups.len() <= 1 {
+            return false;
+        }
+        let before = self.groups.len();
+        let mut order: Vec<u64> = Vec::new();
+        let mut by_id: AHashMap<u64, WordGroup> = AHashMap::new();
+        let mut name_to_id: AHashMap<String, u64> = AHashMap::new();
+        let mut next_synth = self
+            .groups
+            .iter()
+            .map(|g| g.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+
+        for g in std::mem::take(&mut self.groups) {
+            let key = if g.id > 0 {
+                g.id
+            } else if let Some(&existing) = name_to_id.get(&g.group_name) {
+                existing
+            } else {
+                let id = next_synth;
+                next_synth = next_synth.saturating_add(1);
+                if !g.group_name.is_empty() {
+                    name_to_id.insert(g.group_name.clone(), id);
+                }
+                id
+            };
+            if !g.group_name.is_empty() {
+                name_to_id.entry(g.group_name.clone()).or_insert(key);
+            }
+            match by_id.get_mut(&key) {
+                Some(dst) => {
+                    if dst.group_name.is_empty() && !g.group_name.is_empty() {
+                        dst.group_name = g.group_name;
+                    }
+                    dst.dict.extend(g.dict);
+                }
+                None => {
+                    order.push(key);
+                    by_id.insert(
+                        key,
+                        WordGroup {
+                            id: key,
+                            group_name: g.group_name,
+                            dict: g.dict,
+                        },
+                    );
+                }
+            }
+        }
+
+        let mut merged = Vec::with_capacity(order.len());
+        for id in order {
+            if let Some(g) = by_id.remove(&id) {
+                merged.push(g);
+            }
+        }
+        let changed = merged.len() != before;
+        self.groups = merged;
+        changed
+    }
+
     pub fn serialize_yaml(&self) -> String {
+        let persist_ids = self.file_name == crate::config::EXTRA_DICT_FILE_NAME;
         let total = self.count();
-        let mut out = String::with_capacity(self.header.len() + total * 24 + 64);
+        let mut out = String::with_capacity(self.header.len() + total * 28 + 64);
         if !self.header.is_empty() {
             out.push_str(&self.header);
             out.push('\n');
@@ -392,10 +496,14 @@ impl Dict {
                     out.push_str("\n\n");
                 }
                 out.push_str("## ");
+                if persist_ids {
+                    out.push_str(&g.id.to_string());
+                    out.push('\t');
+                }
                 out.push_str(&g.group_name);
                 for w in &g.dict {
                     out.push('\n');
-                    w.to_yaml_line(&mut out);
+                    w.to_yaml_line_opts(&mut out, persist_ids);
                 }
             }
         } else {
@@ -403,7 +511,7 @@ impl Dict {
                 if i > 0 {
                     out.push('\n');
                 }
-                w.to_yaml_line(&mut out);
+                w.to_yaml_line_opts(&mut out, persist_ids);
             }
         }
         out
@@ -1009,7 +1117,7 @@ impl Dict {
         let Some(i) = self.groups.iter().position(|g| g.id == group_id) else {
             return false;
         };
-        match direction {
+        let ok = match direction {
             "up" if i > 0 => {
                 self.groups.swap(i, i - 1);
                 true
@@ -1019,7 +1127,29 @@ impl Dict {
                 true
             }
             _ => false,
+        };
+        if ok {
+            self.invalidate_indexes();
         }
+        ok
+    }
+
+    /// Move group so it ends at `to_index`.
+    pub fn reorder_group(&mut self, group_id: u64, to_index: usize) -> bool {
+        let Some(from) = self.groups.iter().position(|g| g.id == group_id) else {
+            return false;
+        };
+        if self.groups.is_empty() {
+            return false;
+        }
+        let to = to_index.min(self.groups.len() - 1);
+        if from == to {
+            return false;
+        }
+        let item = self.groups.remove(from);
+        self.groups.insert(to, item);
+        self.invalidate_indexes();
+        true
     }
 }
 

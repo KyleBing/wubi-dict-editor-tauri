@@ -35,7 +35,7 @@
       <div class="btn btn-primary" @click="reloadCurrentDict">刷新</div>
       <div
         :class="['btn', labelOfSaveBtn === '保存成功' ? 'btn-green' : 'btn-primary']"
-        @click="saveCurrentDict"
+        @click="saveCurrentDict()"
       >{{ labelOfSaveBtn }}</div>
 
       <div class="dropdown">
@@ -130,8 +130,14 @@
 
       <div class="btn btn-primary" @click="addNewWord">添加</div>
       <div class="btn btn-primary" @click="search">搜索</div>
-      <div class="btn btn-roseo" v-show="meta.selectedCount > 0" @click="deleteSelected">删除</div>
+      <div
+        class="btn btn-roseo"
+        v-show="meta.selectedCount > 0 && (!isExtraDict || canManageExtraOnline)"
+        :title="canManageExtraOnline ? '删除本地并同步线上扩展词库' : '删除'"
+        @click="deleteSelected"
+      >删除</div>
       <p class="notice" v-if="isDictLoading">正在载入码表，请稍候...</p>
+      <p class="notice" v-else-if="canManageExtraOnline">扩展词库管理员：编辑/删除将同步线上与本地</p>
       <p class="notice" v-else-if="isSameCodeMode">显示格式：<b>编码</b> - 词条 - 权重 - 备注 - 标识</p>
       <p class="notice" v-else>显示格式：<b>编码</b> - 词条 - 权重 - 备注 - id</p>
     </div>
@@ -198,26 +204,26 @@
                   <div
                     v-if="showIndicatorColumn"
                     :title="item.indicator || '标识'"
-                    :class="['indicator', isSameCodeMode ? 'indicator-same-code' : 'indicator-group']"
+                    :class="['indicator', (isSameCodeMode || compoundActive) ? 'indicator-same-code' : 'indicator-group']"
                   >{{ item.indicator }}</div>
-                  <div v-if="!isSameCodeMode" class="id">{{ item.id }}</div>
+                  <div v-if="!isSameCodeMode && !compoundActive" class="id">{{ item.id }}</div>
                   <div v-if="showWordOperations" class="operation">
-                    <div v-if="wordOps.moveUpDown" class="up" @click.stop="moveWord(item.id, 'up', false)" title="上移">
+                    <div v-if="showMoveOps" class="up" @click.stop="moveWord(item.id, 'up', false)" title="上移">
                       <img :src="iconUp" alt="上移" />
                     </div>
-                    <div v-if="wordOps.moveUpDown" class="down" @click.stop="moveWord(item.id, 'down', false)" title="下移">
+                    <div v-if="showMoveOps" class="down" @click.stop="moveWord(item.id, 'down', false)" title="下移">
                       <img :src="iconDown" alt="下移" />
                     </div>
-                    <div v-if="wordOps.swapPriority" class="up" @click.stop="moveWord(item.id, 'up', true)" title="调换权重上移">
+                    <div v-if="showSwapOps" class="up" @click.stop="moveWord(item.id, 'up', true)" title="调换权重上移">
                       <img :src="iconUpAlt" alt="调换权重上移" />
                     </div>
-                    <div v-if="wordOps.swapPriority" class="down" @click.stop="moveWord(item.id, 'down', true)" title="调换权重下移">
+                    <div v-if="showSwapOps" class="down" @click.stop="moveWord(item.id, 'down', true)" title="调换权重下移">
                       <img :src="iconDownAlt" alt="调换权重下移" />
                     </div>
-                    <div v-if="wordOps.edit" class="up" @click.stop="openEditWord(item)" title="编辑">
+                    <div v-if="showEditOp" class="up" @click.stop="openEditWord(item)" :title="canManageExtraOnline ? '编辑（同步线上）' : '编辑'">
                       <img :src="iconEdit" alt="edit" />
                     </div>
-                    <div v-if="wordOps.delete" class="down" @click.stop="deleteSingleWord(item.id)" title="删除">
+                    <div v-if="showDeleteOp" class="down" @click.stop="deleteSingleWord(item.id)" :title="canManageExtraOnline ? '删除（同步线上）' : '删除'">
                       <img :src="iconDelete" alt="delete" />
                     </div>
                   </div>
@@ -231,26 +237,47 @@
       <!-- 分组模式列表 -->
       <div v-else :style="{ height: `${heightContent}px` }" class="content">
         <div class="group-container" :style="{ height: `${heightContent}px` }">
-          <div class="catalog-list" :style="{ height: `${heightContent}px` }">
+          <div ref="catalogListRef" class="catalog-list" :style="{ height: `${heightContent}px` }">
             <div :class="['catalog-item', { active: meta.activeGroupIndex === -1 }]" @click="setGroupId(-1)">
               <div class="catalog-title">全部</div>
             </div>
+            <template v-for="(group, i) in meta.groups" :key="group.id">
+              <div
+                v-if="catalogShowPlaceholder && catalogInsertIndex === i"
+                class="catalog-placeholder"
+              >
+                <span class="catalog-name">{{ catalogDraggingName }}</span>
+              </div>
+              <div
+                v-show="catalogDraggingId !== group.id"
+                :data-group-index="group.index"
+                :class="[
+                  'catalog-item',
+                  {
+                    active: group.index === meta.activeGroupIndex,
+                    empty: group.count === 0,
+                  },
+                ]"
+                @pointerdown="onCatalogPointerDown($event, group)"
+                @click.stop="onCatalogClick(group.index)"
+              >
+                <div class="up" @click.stop="moveGroup(group.id, 'up')" @pointerdown.stop>
+                  <img :src="iconUp" alt="move up" />
+                </div>
+                <div class="catalog-title">
+                  <span class="catalog-name">{{ group.groupName || '- 未命名 -' }}</span>
+                  <span v-if="group.count === 0" class="empty-badge">空</span>
+                </div>
+                <div class="down" @click.stop="moveGroup(group.id, 'down')" @pointerdown.stop>
+                  <img :src="iconDown" alt="move down" />
+                </div>
+              </div>
+            </template>
             <div
-              v-for="group in meta.groups"
-              :key="group.id"
-              :class="['catalog-item', { active: group.index === meta.activeGroupIndex, empty: group.count === 0 }]"
-              @click.stop="setGroupId(group.index)"
+              v-if="catalogShowPlaceholder && catalogInsertIndex === meta.groups.length"
+              class="catalog-placeholder"
             >
-              <div class="up" @click.stop="moveGroup(group.id, 'up')">
-                <img :src="iconUp" alt="move up" />
-              </div>
-              <div class="catalog-title">
-                <span class="catalog-name">{{ group.groupName || '- 未命名 -' }}</span>
-                <span v-if="group.count === 0" class="empty-badge">空</span>
-              </div>
-              <div class="down" @click.stop="moveGroup(group.id, 'down')">
-                <img :src="iconDown" alt="move down" />
-              </div>
+              <span class="catalog-name">{{ catalogDraggingName }}</span>
             </div>
           </div>
 
@@ -272,6 +299,7 @@
                   <div class="group-header" @contextmenu.prevent="startEditGroup(item)">
                     <template v-if="editingGroupId === item.groupId && item.editable">
                       <input
+                        :ref="el => { editingGroupInputRef = el }"
                         v-model="editingGroupName"
                         @keydown.enter="saveEditGroup(item.groupId)"
                         @keydown.esc="editingGroupId = null"
@@ -284,6 +312,7 @@
                       <h3>{{ item.groupName }} <span style="opacity:0.55;font-weight:normal;">({{ item.count }})</span></h3>
                       <div class="operation" v-if="item.editable">
                         <div class="btn btn-sm btn-alt-primary" @click="startEditGroup(item)">编辑</div>
+                        <div class="btn btn-sm btn-alt-primary" @click="selectGroup(item.groupIndex)">全选</div>
                         <div
                           v-if="meta.activeGroupIndex === -1"
                           class="btn btn-sm btn-alt-primary"
@@ -312,26 +341,26 @@
                   <div
                     v-if="showIndicatorColumn"
                     :title="item.indicator || '标识'"
-                    :class="['indicator', isSameCodeMode ? 'indicator-same-code' : 'indicator-group']"
+                    :class="['indicator', (isSameCodeMode || compoundActive) ? 'indicator-same-code' : 'indicator-group']"
                   >{{ item.indicator }}</div>
-                  <div v-if="!isSameCodeMode" class="id">{{ item.id }}</div>
+                  <div v-if="!isSameCodeMode && !compoundActive" class="id">{{ item.id }}</div>
                   <div v-if="showWordOperations" class="operation">
-                    <div v-if="wordOps.moveUpDown" class="up" @click.stop="moveWord(item.id, 'up', false)" title="上移">
+                    <div v-if="showMoveOps" class="up" @click.stop="moveWord(item.id, 'up', false)" title="上移">
                       <img :src="iconUp" alt="上移" />
                     </div>
-                    <div v-if="wordOps.moveUpDown" class="down" @click.stop="moveWord(item.id, 'down', false)" title="下移">
+                    <div v-if="showMoveOps" class="down" @click.stop="moveWord(item.id, 'down', false)" title="下移">
                       <img :src="iconDown" alt="下移" />
                     </div>
-                    <div v-if="wordOps.swapPriority" class="up" @click.stop="moveWord(item.id, 'up', true)" title="调换权重上移">
+                    <div v-if="showSwapOps" class="up" @click.stop="moveWord(item.id, 'up', true)" title="调换权重上移">
                       <img :src="iconUpAlt" alt="调换权重上移" />
                     </div>
-                    <div v-if="wordOps.swapPriority" class="down" @click.stop="moveWord(item.id, 'down', true)" title="调换权重下移">
+                    <div v-if="showSwapOps" class="down" @click.stop="moveWord(item.id, 'down', true)" title="调换权重下移">
                       <img :src="iconDownAlt" alt="调换权重下移" />
                     </div>
-                    <div v-if="wordOps.edit" class="up" @click.stop="openEditWord(item)" title="编辑">
+                    <div v-if="showEditOp" class="up" @click.stop="openEditWord(item)" :title="canManageExtraOnline ? '编辑（同步线上）' : '编辑'">
                       <img :src="iconEdit" alt="编辑" />
                     </div>
-                    <div v-if="wordOps.delete" class="down" @click.stop="deleteSingleWord(item.id)" title="删除">
+                    <div v-if="showDeleteOp" class="down" @click.stop="deleteSingleWord(item.id)" :title="canManageExtraOnline ? '删除（同步线上）' : '删除'">
                       <img :src="iconDelete" alt="删除" />
                     </div>
                   </div>
@@ -345,67 +374,33 @@
       <!-- 工具面板 -->
       <div class="main-tool" v-show="config.isToolPanelShowing">
         <div class="tool-panel rp-panel" :style="{ height: `${heightContent}px` }">
-          <!-- 1. 选中操作 -->
-          <section class="rp-section">
-            <div class="title rp-title" @click="panelOpen.selection = !panelOpen.selection">
-              <span>选中操作<span v-if="meta.selectedCount > 0" class="rp-badge">{{ meta.selectedCount }}</span></span>
-              <span class="rp-caret">{{ panelOpen.selection ? '▾' : '▸' }}</span>
-            </div>
-            <div class="content rp-content" v-show="panelOpen.selection">
-              <div :class="['rp-grid', meta.selectedCount > 0 ? 'cols-2' : 'cols-1']">
-                <div class="btn btn-green rp-btn" @click="selectAll">全选</div>
-                <div v-if="meta.selectedCount > 0" class="btn btn-orange rp-btn" @click="resetInputs">清选</div>
-              </div>
-              <template v-if="meta.selectedCount > 0">
-                <div class="rp-grid cols-2 mt-1">
-                  <div class="btn btn-primary rp-btn" @click="correctErrorWords">纠正编码</div>
-                  <div
-                    :class="['btn btn-blue rp-btn', { disabled: isPinyinAddBusy }]"
-                    @click="addSelectionToPinyin"
-                  >{{ isPinyinAddBusy ? '添加中...' : '加到拼音' }}</div>
-                </div>
-                <div class="rp-divider"></div>
-                <div class="rp-sublabel">上传到线上扩展词库</div>
-                <div class="radio-list">
-                  <div
-                    v-for="item in categories"
-                    :key="item.id"
-                    :class="['radio-list-item', { active: item.id === selectedCategoryId }]"
-                    @click="selectedCategoryId = item.id"
-                  >{{ item.name }}</div>
-                </div>
-                <div class="d-flex al-center pt-1 pb-1">
-                  <input type="checkbox" v-model="isDeleteAfterUpload" id="isDeleteAfterUpload" />
-                  <label class="checkbox mr-1" for="isDeleteAfterUpload"></label>
-                  <div class="tip">上传后删除本地</div>
-                </div>
-                <div class="rp-grid cols-1 mt-1">
-                  <div class="btn btn-roseo rp-btn" @click="uploadChosenWordsToServer">确定上传</div>
-                </div>
-              </template>
-            </div>
-          </section>
+          <div class="rp-tabs">
+            <button
+              v-for="tab in toolPanelTabs"
+              :key="tab.id"
+              type="button"
+              :class="['rp-tab', { active: activeToolTab === tab.id }]"
+              @click="setActiveToolTab(tab.id)"
+            >{{ tab.label }}</button>
+          </div>
 
-          <!-- 2. 云端同步（仅用户词库 / 扩展词库镜像） -->
-          <section
-            v-if="meta.fileName === USER_DICT_FILE_NAME || meta.fileName === 'wubi86_jidian_extra.dict.yaml'"
-            class="rp-section"
-          >
-            <div class="title rp-title" @click="panelOpen.sync = !panelOpen.sync">
-              <span>{{ meta.fileName === USER_DICT_FILE_NAME ? '云端同步' : '云端更新' }}</span>
-              <span class="rp-caret">{{ panelOpen.sync ? '▾' : '▸' }}</span>
-            </div>
-            <div class="content rp-content" v-show="panelOpen.sync">
-              <!-- 扩展词库镜像更新 -->
-              <div v-if="meta.fileName === 'wubi86_jidian_extra.dict.yaml'" class="rp-grid cols-1">
+          <div class="rp-tab-body">
+            <!-- 云端同步 / 云端更新 -->
+            <div v-show="activeToolTab === 'sync'" class="content rp-content">
+              <div v-if="isExtraDict" class="rp-grid cols-1">
                 <div
                   class="btn btn-primary rp-btn"
-                  title="当前词库是线上数据库的镜像，建议直接点此更新而非本地编辑"
+                  title="从线上拉取扩展词库并写入本地（含词条 id / 分类 id，便于管理员改删同步）"
                   @click="updateExtraDict"
                 >更新线上扩展词库</div>
+                <div v-if="canManageExtraOnline" class="rp-meta-line mt-1">
+                  管理员：行内编辑/删除会同步线上数据库与本地文件
+                </div>
+                <div v-else-if="isExtraDict && !isAdmin" class="rp-meta-line mt-1">
+                  普通用户请点上方更新；改删扩展词条需管理员账号
+                </div>
               </div>
 
-              <!-- 云端同步（仅用户词库） -->
               <template v-if="meta.fileName === USER_DICT_FILE_NAME">
                 <div class="rp-sublabel-row">
                   <span class="rp-sublabel">同步状态</span>
@@ -438,25 +433,19 @@
                     @click="compareCurrentDictWithRemote"
                   >{{ syncDiffLoading ? '对比中…' : '对比差异后同步' }}</div>
                 </div>
-                <div class="rp-more-toggle" @click="panelOpen.syncMore = !panelOpen.syncMore">
-                  更多同步方式 {{ panelOpen.syncMore ? '▴' : '▾' }}
+                <div class="rp-more-toggle" @click="toggleSyncMore">
+                  更多同步方式 {{ syncMoreOpen ? '▴' : '▾' }}
                 </div>
-                <div class="rp-grid cols-1 rp-stack" v-show="panelOpen.syncMore">
+                <div class="rp-grid cols-1 rp-stack" v-show="syncMoreOpen">
                   <div class="btn btn-primary rp-btn" @click="syncCurrentDict">本地 + 云：增量添加</div>
                   <div class="btn btn-primary rp-btn" @click="syncUploadCurrentDict">本地 → 云：覆盖云端</div>
                   <div class="btn btn-primary rp-btn" @click="syncDownloadCurrentDict">本地 ← 云：覆盖本地</div>
                 </div>
               </template>
             </div>
-          </section>
 
-          <!-- 3. 码表对比（默认折叠） -->
-          <section class="rp-section">
-            <div class="title rp-title" @click="panelOpen.compare = !panelOpen.compare">
-              <span>码表对比</span>
-              <span class="rp-caret">{{ panelOpen.compare ? '▾' : '▸' }}</span>
-            </div>
-            <div class="content rp-content" v-show="panelOpen.compare">
+            <!-- 码表对比 -->
+            <div v-show="activeToolTab === 'compare'" class="content rp-content">
               <div class="rp-select-row">
                 <select v-model="compareFormat" class="rp-select" title="对比码表格式" @change="onCompareFormatChange">
                   <option value="auto">自动识别</option>
@@ -507,23 +496,19 @@
                 </div>
               </template>
             </div>
-          </section>
 
-          <!-- 3. 查重与查错 -->
-          <section class="rp-section">
-            <div class="title rp-title" @click="panelOpen.check = !panelOpen.check">
-              <span>查重与查错</span>
-              <span class="rp-title-right">
+            <!-- 查重与查错 -->
+            <div v-show="activeToolTab === 'check'" class="content rp-content">
+              <div
+                v-if="meta.loaded && meta.viewWordCount !== meta.totalCount"
+                class="rp-tab-action"
+              >
                 <span
-                  v-if="meta.loaded && meta.viewWordCount !== meta.totalCount"
                   class="rp-reset-link"
                   title="退出当前筛选，显示全部词条（不丢失未保存修改）"
-                  @click.stop="resetInputs"
+                  @click="resetInputs"
                 >显示全部</span>
-                <span class="rp-caret">{{ panelOpen.check ? '▾' : '▸' }}</span>
-              </span>
-            </div>
-            <div class="content rp-content" v-show="panelOpen.check">
+              </div>
               <div class="rp-sublabel">词条查重 · 全部</div>
               <div class="rp-grid cols-2 mb-1">
                 <div class="btn btn-primary rp-btn" @click="checkRepetition(true, true)">单字</div>
@@ -606,15 +591,134 @@
                 <div class="btn btn-primary rp-btn" @click="checkErrorWords(false)">词组查错</div>
               </div>
             </div>
-          </section>
 
-          <!-- 4. 整理与工具 -->
-          <section class="rp-section">
-            <div class="title rp-title" @click="panelOpen.tools = !panelOpen.tools">
-              <span>整理与工具</span>
-              <span class="rp-caret">{{ panelOpen.tools ? '▾' : '▸' }}</span>
+            <!-- 词库分析 -->
+            <div v-show="activeToolTab === 'analyze'" class="content rp-content">
+              <div
+                v-if="compoundActive && meta.loaded && meta.viewWordCount !== meta.totalCount"
+                class="rp-tab-action"
+              >
+                <span
+                  class="rp-reset-link"
+                  title="退出当前筛选，显示全部词条（不丢失未保存修改）"
+                  @click="resetInputs"
+                >显示全部</span>
+              </div>
+              <div class="rp-sublabel" title="扫描主词库及其 import_tables 关联的五笔词库。两词=两端各≥2字；词+字=一词（≥2）+单字。★=拆分部件为其编码首位">可拆分词条</div>
+              <div v-if="meta.isGroupMode && meta.groups && meta.groups.length" class="rp-cascade mb-1">
+                <div class="rp-cascade-label">排除分组（点选后不作为被拆分对象，仍参与语料）</div>
+                <div class="rp-exclude-chips">
+                  <div
+                    v-for="g in meta.groups"
+                    :key="g.id"
+                    :class="['rp-exclude-chip', { active: compoundExcludedGroups.includes(g.groupName) }]"
+                    :title="compoundExcludedGroups.includes(g.groupName) ? `已排除：${g.groupName}` : `点击排除：${g.groupName}`"
+                    @click="toggleCompoundExclude(g.groupName)"
+                  >{{ g.groupName }}</div>
+                </div>
+                <div v-if="compoundExcludedGroups.length" class="rp-meta-line mt-1">
+                  已排除 {{ compoundExcludedGroups.length }} 组
+                  <span class="rp-reset-link" @click="clearCompoundExclude">清空</span>
+                </div>
+              </div>
+              <div class="rp-cascade-label">拆分方式</div>
+              <div class="rp-grid cols-3 mb-1 rp-grid-tight">
+                <div
+                  :class="['btn rp-btn', compoundBusy ? 'btn-primary disabled' : (compoundActive && compoundSplitKind === 'twoWords' ? 'btn-blue' : 'btn-primary')]"
+                  title="两端均为 ≥2 字的已有词条"
+                  @click="!compoundBusy && runCompoundAnalyze('twoWords', compoundRank)"
+                >两词</div>
+                <div
+                  :class="['btn rp-btn', compoundBusy ? 'btn-primary disabled' : (compoundActive && compoundSplitKind === 'wordChar' ? 'btn-blue' : 'btn-primary')]"
+                  title="一词（≥2字）+ 一个单字，两边都已在词库中"
+                  @click="!compoundBusy && runCompoundAnalyze('wordChar', compoundRank)"
+                >词+字</div>
+                <div
+                  :class="['btn rp-btn', compoundBusy ? 'btn-primary disabled' : (compoundActive && compoundSplitKind === 'all' ? 'btn-blue' : 'btn-primary')]"
+                  title="两词与词+字都包含"
+                  @click="!compoundBusy && runCompoundAnalyze('all', compoundRank)"
+                >{{ compoundBusy ? '分析中…' : '全部' }}</div>
+              </div>
+              <div class="rp-cascade-label">编码首位</div>
+              <div class="rp-grid cols-3 rp-grid-tight">
+                <div
+                  :class="['btn rp-btn', compoundBusy ? 'btn-primary disabled' : (compoundActive && compoundRank === 'any' ? 'btn-blue' : 'btn-primary')]"
+                  title="不限拆分部件是否编码首位"
+                  @click="!compoundBusy && runCompoundAnalyze(compoundSplitKind || 'all', 'any')"
+                >不限</div>
+                <div
+                  :class="['btn rp-btn', compoundBusy ? 'btn-primary disabled' : (compoundActive && compoundRank === 'both' ? 'btn-blue' : 'btn-primary')]"
+                  title="两个拆分部件均为其编码首位"
+                  @click="!compoundBusy && runCompoundAnalyze(compoundSplitKind || 'all', 'both')"
+                >双首位</div>
+                <div
+                  :class="['btn rp-btn', compoundBusy ? 'btn-primary disabled' : (compoundActive && compoundRank === 'one' ? 'btn-blue' : 'btn-primary')]"
+                  title="至少一个拆分部件为其编码首位"
+                  @click="!compoundBusy && runCompoundAnalyze(compoundSplitKind || 'all', 'one')"
+                >含首位</div>
+              </div>
+              <div v-if="compoundReport" class="rp-compound-report">
+                <div class="rp-compound-stats">
+                  <div class="rp-stat">
+                    <span class="rp-stat-n">{{ compoundReport.twoWordsCount }}</span>
+                    <span class="rp-stat-l">两词</span>
+                  </div>
+                  <div class="rp-stat">
+                    <span class="rp-stat-n">{{ compoundReport.wordCharCount }}</span>
+                    <span class="rp-stat-l">词+字</span>
+                  </div>
+                  <div class="rp-stat">
+                    <span class="rp-stat-n">{{ compoundReport.currentHitCount }}</span>
+                    <span class="rp-stat-l">当前表</span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  class="rp-corpus-toggle"
+                  @click="compoundCorpusOpen = !compoundCorpusOpen"
+                >
+                  <span>语料 · {{ (compoundReport.dictLabels || []).length || 0 }} 库</span>
+                  <span class="rp-corpus-caret">{{ compoundCorpusOpen ? '▾' : '▸' }}</span>
+                </button>
+
+                <div v-show="compoundCorpusOpen" class="rp-corpus-panel">
+                  <ul class="rp-corpus-list">
+                    <li
+                      v-for="(label, i) in (compoundReport.dictLabels || [])"
+                      :key="(compoundReport.dictFiles || [])[i] || label"
+                      class="rp-corpus-item"
+                    >
+                      <span class="rp-corpus-label">{{ label }}</span>
+                      <span
+                        v-if="(compoundReport.dictFiles || [])[i]"
+                        class="rp-corpus-file"
+                        :title="compoundReport.dictFiles[i]"
+                      >{{ compoundReport.dictFiles[i] }}</span>
+                    </li>
+                  </ul>
+                  <div class="rp-corpus-meta">
+                    <span>词条 {{ compoundReport.corpusEntryCount }}</span>
+                    <span>词面 {{ compoundReport.corpusWordCount }}</span>
+                    <span>扫描 ≥3 字 {{ compoundReport.scannedPhraseCount }}</span>
+                  </div>
+                  <div
+                    v-if="(compoundReport.excludedGroups || []).length"
+                    class="rp-corpus-exclude"
+                  >
+                    <span class="rp-corpus-exclude-title">排除分组</span>
+                    <span
+                      v-for="name in compoundReport.excludedGroups"
+                      :key="name"
+                      class="rp-corpus-exclude-chip"
+                    >{{ name }}</span>
+                  </div>
+                </div>
+              </div>
             </div>
-            <div class="content rp-content" v-show="panelOpen.tools">
+
+            <!-- 整理与工具 -->
+            <div v-show="activeToolTab === 'tools'" class="content rp-content">
               <div class="rp-grid cols-2 rp-stack-grid">
                 <div class="btn btn-primary rp-btn" @click="sortDict">排序词条</div>
                 <div class="btn btn-primary rp-btn" @click="addCommonPriority">通用权重</div>
@@ -622,7 +726,7 @@
                 <div class="btn btn-blue rp-btn" @click="openToolWindow">批处理工具</div>
               </div>
             </div>
-          </section>
+          </div>
         </div>
       </div>
     </div>
@@ -640,7 +744,7 @@
         </div>
       </div>
       <div class="footer-right">
-        <div class="tip" :title="tipDisplayText">{{ tipDisplayText }}</div>
+        <div class="tip" :title="tipDisplayText"><span>{{ tipDisplayText }}</span></div>
         <div class="footer-icon" title="关闭工具面板" v-if="config.isToolPanelShowing" @click="toggleToolPanel(false)">
           <img src="/assets/img/tool_panel_close.png" alt="close" />
         </div>
@@ -652,7 +756,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
@@ -667,8 +771,13 @@ import {
   AUTO_SYNC_AFTER_SAVE_MS,
   AUTO_SYNC_INTERVAL_MS,
   DEFAULT_CONFIG,
+  DEFAULT_TOOL_PANEL_TAB,
+  TOOL_PANEL_SYNC_MORE_KEY,
+  TOOL_PANEL_TAB_STORAGE_KEY,
   DEFAULT_WORD_OPERATIONS,
+  EXTRA_DICT_FILE_NAME,
   USER_DICT_FILE_NAME,
+  isAdminUser,
 } from '../../utils/constants'
 
 const { tipDisplayText, showTip, setProgressTip, clearProgressTip, clearTips } = useTips()
@@ -676,9 +785,18 @@ const { tipDisplayText, showTip, setProgressTip, clearProgressTip, clearTips } =
 const config = ref({ ...DEFAULT_CONFIG })
 const listItemHeight = computed(() => getListItemMetrics(config.value.fontSize).itemHeight)
 const wordOps = computed(() => ({ ...DEFAULT_WORD_OPERATIONS, ...(config.value.wordOperations || {}) }))
-const showWordOperations = computed(() => (
-  wordOps.value.moveUpDown || wordOps.value.swapPriority || wordOps.value.edit || wordOps.value.delete
-))
+const isExtraDict = computed(() => meta.value.fileName === EXTRA_DICT_FILE_NAME)
+const isAdmin = computed(() => isAdminUser(config.value.userInfo))
+/** 扩展词库仅管理员可编辑/删除（同步线上+本地） */
+const canManageExtraOnline = computed(() => isExtraDict.value && isAdmin.value)
+const showWordOperations = computed(() => {
+  if (isExtraDict.value) return canManageExtraOnline.value
+  return wordOps.value.moveUpDown || wordOps.value.swapPriority || wordOps.value.edit || wordOps.value.delete
+})
+const showMoveOps = computed(() => !isExtraDict.value && wordOps.value.moveUpDown)
+const showSwapOps = computed(() => !isExtraDict.value && wordOps.value.swapPriority)
+const showEditOp = computed(() => isExtraDict.value ? canManageExtraOnline.value : wordOps.value.edit)
+const showDeleteOp = computed(() => isExtraDict.value ? canManageExtraOnline.value : wordOps.value.delete)
 const isSysDark = ref(systemPrefersDark())
 const meta = ref(emptySessionMeta())
 const rawFileList = ref([])
@@ -687,14 +805,78 @@ const compareMeta = ref(null)
 const compareBusy = ref(false)
 const compareFormat = ref('auto')
 const compareSeparator = ref('\t')
-const panelOpen = ref({
-  selection: true,
-  sync: true,
-  syncMore: false,
-  compare: false,
-  check: true,
-  tools: true,
+function loadToolPanelTab() {
+  try {
+    const raw = localStorage.getItem(TOOL_PANEL_TAB_STORAGE_KEY)
+    if (raw && ['sync', 'compare', 'check', 'analyze', 'tools'].includes(raw)) return raw
+  } catch {
+    /* ignore */
+  }
+  return DEFAULT_TOOL_PANEL_TAB
+}
+
+function loadSyncMoreOpen() {
+  try {
+    return localStorage.getItem(TOOL_PANEL_SYNC_MORE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+const activeToolTab = ref(loadToolPanelTab())
+const syncMoreOpen = ref(loadSyncMoreOpen())
+
+const showSyncToolTab = computed(
+  () => meta.value.fileName === USER_DICT_FILE_NAME || isExtraDict.value,
+)
+
+const toolPanelTabs = computed(() => {
+  const tabs = []
+  if (showSyncToolTab.value) {
+    tabs.push({
+      id: 'sync',
+      label: meta.value.fileName === USER_DICT_FILE_NAME ? '同步' : '更新',
+    })
+  }
+  tabs.push(
+    { id: 'compare', label: '对比' },
+    { id: 'check', label: '查重' },
+    { id: 'analyze', label: '分析' },
+    { id: 'tools', label: '工具' },
+  )
+  return tabs
 })
+
+function persistToolPanelTab() {
+  try {
+    localStorage.setItem(TOOL_PANEL_TAB_STORAGE_KEY, activeToolTab.value)
+  } catch {
+    /* ignore */
+  }
+}
+
+function setActiveToolTab(id) {
+  if (!toolPanelTabs.value.some(t => t.id === id)) return
+  activeToolTab.value = id
+  persistToolPanelTab()
+}
+
+function ensureActiveToolTabValid() {
+  if (toolPanelTabs.value.some(t => t.id === activeToolTab.value)) return
+  activeToolTab.value = toolPanelTabs.value[0]?.id || DEFAULT_TOOL_PANEL_TAB
+  persistToolPanelTab()
+}
+
+function toggleSyncMore() {
+  syncMoreOpen.value = !syncMoreOpen.value
+  try {
+    localStorage.setItem(TOOL_PANEL_SYNC_MORE_KEY, syncMoreOpen.value ? '1' : '0')
+  } catch {
+    /* ignore */
+  }
+}
+
+watch(showSyncToolTab, () => ensureActiveToolTabValid())
 
 const COMMON_CHAR_TIERS = [
   { value: 'top500', label: '前500', title: '常用字 1–500' },
@@ -713,15 +895,82 @@ const onlyWithoutShorter = ref(false)
 const isSameCodeMode = computed(() => sameCodeScope.value !== '')
 const isIndicatorListMode = ref(false)
 const hoveredSameCode = ref('')
-const showIndicatorColumn = computed(() => isSameCodeMode.value || (isIndicatorListMode.value && meta.value.isGroupMode))
+const compoundBusy = ref(false)
+const compoundActive = ref(false)
+const compoundSplitKind = ref('all') // 'twoWords' | 'wordChar' | 'all'
+const compoundRank = ref('any') // 'any' | 'both' | 'one'
+const compoundReport = ref(null)
+const compoundExcludedGroups = ref([]) // groupName[]
+const compoundCorpusOpen = ref(true)
+const showIndicatorColumn = computed(() => (
+  isSameCodeMode.value
+  || compoundActive.value
+  || (isIndicatorListMode.value && meta.value.isGroupMode)
+))
 
-function clearSameCodeState() {
+function clearSameCodeState({ keepCompound = false } = {}) {
   sameCodeScope.value = ''
   sameCodeTier.value = ''
   sameCodeOrder.value = 'all'
   onlyWithoutShorter.value = false
   isIndicatorListMode.value = false
   hoveredSameCode.value = ''
+  if (!keepCompound) {
+    compoundActive.value = false
+    compoundReport.value = null
+  }
+}
+
+/** 分析模式下改库后：保留筛选并重新分析，避免退回全表 */
+async function resumeCompoundAfterMutation() {
+  if (!compoundActive.value) return
+  await runCompoundAnalyze(compoundSplitKind.value, compoundRank.value)
+}
+
+function restoreCompoundExcludeForFile(fileName) {
+  const map = config.value.compoundExcludeGroups || {}
+  const saved = Array.isArray(map[fileName]) ? map[fileName] : []
+  if (!meta.value.isGroupMode) {
+    compoundExcludedGroups.value = []
+    return
+  }
+  const valid = new Set((meta.value.groups || []).map(g => g.groupName))
+  compoundExcludedGroups.value = saved.filter(name => valid.has(name))
+}
+
+async function persistCompoundExclude() {
+  const fileName = meta.value.fileName
+  if (!fileName) return
+  const next = { ...(config.value.compoundExcludeGroups || {}) }
+  if (compoundExcludedGroups.value.length) {
+    next[fileName] = [...compoundExcludedGroups.value]
+  } else {
+    delete next[fileName]
+  }
+  config.value.compoundExcludeGroups = next
+  try {
+    config.value = await invoke('save_config', { config: config.value })
+  } catch (err) {
+    showTip(parseErrorMessage(err, '保存排除分组失败'), 3000)
+  }
+}
+
+function toggleCompoundExclude(groupName) {
+  if (!groupName) return
+  const list = compoundExcludedGroups.value
+  const i = list.indexOf(groupName)
+  if (i >= 0) list.splice(i, 1)
+  else list.push(groupName)
+  compoundExcludedGroups.value = [...list]
+  persistCompoundExclude()
+  if (compoundActive.value) runCompoundAnalyze(compoundSplitKind.value, compoundRank.value)
+}
+
+function clearCompoundExclude() {
+  if (!compoundExcludedGroups.value.length) return
+  compoundExcludedGroups.value = []
+  persistCompoundExclude()
+  if (compoundActive.value) runCompoundAnalyze(compoundSplitKind.value, compoundRank.value)
 }
 
 function onWordMouseEnter(wordCode) {
@@ -794,16 +1043,13 @@ const targetDict = ref(null)
 const wordEditing = ref(null)
 const editingGroupId = ref(null)
 const editingGroupName = ref('')
+let editingGroupInputRef = null
 
 const syncDiffVisible = ref(false)
 const syncDiffLoading = ref(false)
 const syncDiffSummary = ref(null)
-const isPinyinAddBusy = ref(false)
 
-const categories = ref([])
-const selectedCategoryId = ref(10)
 const dictBackupInfo = ref(null)
-const isDeleteAfterUpload = ref(false)
 const autoSyncStatus = ref('')
 let autoSyncRunning = false
 let autoSyncInterval = null
@@ -887,6 +1133,7 @@ async function loadDict(fileName = null) {
     meta.value = nextMeta
     compareMeta.value = null
     clearSameCodeState()
+    restoreCompoundExcludeForFile(meta.value.fileName)
     word.value = ''
     lastChosenRowIndex = null
     lastChosenGroupIndex = null
@@ -896,7 +1143,6 @@ async function loadDict(fileName = null) {
       scheduleAutoSync(2000)
     } else {
       syncDiffVisible.value = false
-      panelOpen.value.syncMore = false
       autoSyncStatus.value = ''
     }
   } catch (err) {
@@ -1045,14 +1291,16 @@ async function closeCompareDict() {
 }
 
 async function saveCurrentDict(silent = false) {
+  // @click 会传入 MouseEvent；仅显式传 true 才静默
+  const isSilent = silent === true
   if (!meta.value.loaded) return
-  if (!silent) labelOfSaveBtn.value = '保存中...'
+  if (!isSilent) labelOfSaveBtn.value = '保存中...'
   try {
     const res = await invoke('save_main_dict')
     if (compareMeta.value) {
       compareMeta.value = { ...compareMeta.value, leftDirty: false }
     }
-    if (!silent) {
+    if (!isSilent) {
       labelOfSaveBtn.value = '保存成功'
       setTimeout(() => {
         labelOfSaveBtn.value = '保存'
@@ -1062,7 +1310,7 @@ async function saveCurrentDict(silent = false) {
       scheduleAutoSync(AUTO_SYNC_AFTER_SAVE_MS)
     }
   } catch (err) {
-    if (!silent) labelOfSaveBtn.value = '保存'
+    if (!isSilent) labelOfSaveBtn.value = '保存'
     showTip(parseErrorMessage(err, '保存失败'), 4000)
   }
 }
@@ -1102,8 +1350,8 @@ async function onSelectRow(item, rowIndex, event) {
   }
 }
 
-async function selectAll() {
-  meta.value = await invoke('select_all', { session: 'main' })
+async function selectGroup(groupIndex) {
+  meta.value = await invoke('select_group', { session: 'main', groupIndex })
 }
 
 async function resetInputs() {
@@ -1160,17 +1408,52 @@ function enterKeyPressed() {
 }
 
 async function deleteSingleWord(wordId) {
-  clearSameCodeState()
-  meta.value = await invoke('delete_word', { session: 'main', wordId })
-  if (config.value.autoDeployOnDelete) await saveCurrentDict()
+  const keepCompound = compoundActive.value
+  clearSameCodeState({ keepCompound })
+  try {
+    if (canManageExtraOnline.value) {
+      if (!ensureLoggedIn()) return
+      setProgressTip('正在删除线上扩展词条...')
+      meta.value = await invoke('extra_words_delete', { ids: [wordId] })
+      showTip('已删除（线上 + 本地）')
+    } else {
+      meta.value = await invoke('delete_word', { session: 'main', wordId })
+      if (config.value.autoDeployOnDelete) await saveCurrentDict()
+    }
+    if (keepCompound) await resumeCompoundAfterMutation()
+  } catch (err) {
+    showTip(parseErrorMessage(err, '删除失败'), 4000)
+  } finally {
+    clearProgressTip()
+  }
 }
 
 async function deleteSelected() {
-  clearSameCodeState()
-  meta.value = await invoke('delete_selected', { session: 'main' })
-  lastChosenRowIndex = null
-  lastChosenGroupIndex = null
-  if (config.value.autoDeployOnDelete) await saveCurrentDict()
+  const keepCompound = compoundActive.value
+  clearSameCodeState({ keepCompound })
+  try {
+    if (canManageExtraOnline.value) {
+      if (!ensureLoggedIn()) return
+      const ids = await invoke('get_selected_word_ids', { session: 'main' })
+      if (!ids?.length) {
+        showTip('未选中词条')
+        return
+      }
+      setProgressTip('正在删除线上扩展词条...')
+      meta.value = await invoke('extra_words_delete', { ids })
+      showTip(`已删除 ${ids.length} 条（线上 + 本地）`)
+    } else {
+      meta.value = await invoke('delete_selected', { session: 'main' })
+      if (config.value.autoDeployOnDelete) await saveCurrentDict()
+    }
+    lastChosenRowIndex = null
+    lastChosenGroupIndex = null
+    if (keepCompound) await resumeCompoundAfterMutation()
+  } catch (err) {
+    showTip(parseErrorMessage(err, '删除失败'), 4000)
+  } finally {
+    clearProgressTip()
+  }
 }
 
 async function moveWord(wordId, direction, switchPriority) {
@@ -1184,16 +1467,38 @@ function openEditWord(item) {
 }
 
 async function confirmEditWord(draft) {
-  meta.value = await invoke('update_word', {
-    session: 'main',
-    id: draft.id,
-    word: draft.word,
-    code: draft.code,
-    priority: draft.priority,
-    note: draft.note,
-  })
-  wordEditing.value = null
-  if (config.value.autoDeployOnEdit) await saveCurrentDict()
+  const keepCompound = compoundActive.value
+  try {
+    if (canManageExtraOnline.value) {
+      if (!ensureLoggedIn()) return
+      setProgressTip('正在同步修改到线上...')
+      meta.value = await invoke('extra_word_modify', {
+        id: draft.id,
+        word: draft.word,
+        code: draft.code,
+        priority: draft.priority,
+        note: draft.note,
+        categoryId: null, // 后端按词条 id 解析所属分类
+      })
+      showTip('已保存（线上 + 本地）')
+    } else {
+      meta.value = await invoke('update_word', {
+        session: 'main',
+        id: draft.id,
+        word: draft.word,
+        code: draft.code,
+        priority: draft.priority,
+        note: draft.note,
+      })
+      if (config.value.autoDeployOnEdit) await saveCurrentDict()
+    }
+    wordEditing.value = null
+    if (keepCompound) await resumeCompoundAfterMutation()
+  } catch (err) {
+    showTip(parseErrorMessage(err, '保存失败'), 4000)
+  } finally {
+    clearProgressTip()
+  }
 }
 
 async function setGroupId(groupIndex) {
@@ -1203,11 +1508,141 @@ async function setGroupId(groupIndex) {
   resetScroll()
 }
 
+const catalogListRef = ref(null)
+const catalogDraggingId = ref(null)
+const catalogDraggingName = ref('')
+const catalogDragging = ref(false)
+const catalogInsertIndex = ref(null)
+const catalogDragFromIndex = ref(null)
+let catalogSuppressClick = false
+let catalogPointerCleanup = null
+
+const catalogShowPlaceholder = computed(() => {
+  return catalogDragging.value && catalogInsertIndex.value != null
+})
+
+function onCatalogClick(groupIndex) {
+  if (catalogSuppressClick) {
+    catalogSuppressClick = false
+    return
+  }
+  setGroupId(groupIndex)
+}
+
+function resetCatalogDrag() {
+  catalogDraggingId.value = null
+  catalogDraggingName.value = ''
+  catalogDragging.value = false
+  catalogInsertIndex.value = null
+  catalogDragFromIndex.value = null
+  if (catalogPointerCleanup) {
+    catalogPointerCleanup()
+    catalogPointerCleanup = null
+  }
+}
+
+function updateCatalogInsertIndex(clientY) {
+  const root = catalogListRef.value
+  if (!root) return
+  const items = [...root.querySelectorAll('.catalog-item[data-group-index]')].filter(
+    el => el.style.display !== 'none' && el.offsetParent !== null
+  )
+  let insertAt = meta.value.groups.length
+  for (const el of items) {
+    const rect = el.getBoundingClientRect()
+    if (clientY < rect.top + rect.height / 2) {
+      insertAt = Number(el.dataset.groupIndex)
+      break
+    }
+  }
+  catalogInsertIndex.value = insertAt
+}
+
+function catalogInsertToFinalIndex(from, insertAt) {
+  if (insertAt == null) return from
+  return from < insertAt ? insertAt - 1 : insertAt
+}
+
+function onCatalogPointerDown(e, group) {
+  if (e.button !== 0) return
+  if (e.target.closest('.up, .down')) return
+
+  const fromId = group.id
+  const fromIndex = group.index
+  const fromName = group.groupName || '- 未命名 -'
+  const startY = e.clientY
+  let started = false
+
+  const onMove = (ev) => {
+    if (!started) {
+      if (Math.abs(ev.clientY - startY) < 5) return
+      started = true
+      catalogDragging.value = true
+      catalogDraggingId.value = fromId
+      catalogDraggingName.value = fromName
+      catalogDragFromIndex.value = fromIndex
+      catalogInsertIndex.value = fromIndex
+      catalogSuppressClick = true
+    }
+    updateCatalogInsertIndex(ev.clientY)
+  }
+
+  const onUp = async () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', onUp)
+    catalogPointerCleanup = null
+
+    if (!started) {
+      resetCatalogDrag()
+      return
+    }
+
+    const insertAt = catalogInsertIndex.value
+    const toIndex = catalogInsertToFinalIndex(fromIndex, insertAt)
+    resetCatalogDrag()
+
+    if (toIndex === fromIndex) return
+    try {
+      meta.value = await invoke('reorder_group', { groupId: fromId, toIndex })
+    } catch (err) {
+      showTip(parseErrorMessage(err, '分组排序失败'))
+    }
+  }
+
+  catalogPointerCleanup = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', onUp)
+  }
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+  window.addEventListener('pointercancel', onUp)
+}
+
 function startEditGroup(item) {
   if (!item.editable) return
   editingGroupId.value = item.groupId
   editingGroupName.value = item.groupName
 }
+
+async function focusEditingGroupInput() {
+  // 虚拟列表异步拉片，输入框可能稍后才挂载
+  for (let i = 0; i < 12; i++) {
+    await nextTick()
+    const el = editingGroupInputRef
+    if (el) {
+      el.focus()
+      el.select()
+      return
+    }
+    await new Promise(r => setTimeout(r, 40))
+  }
+}
+
+watch(editingGroupId, (id) => {
+  if (id != null) focusEditingGroupInput()
+})
 
 async function saveEditGroup(groupId) {
   meta.value = await invoke('rename_group', { groupId, name: editingGroupName.value })
@@ -1216,6 +1651,11 @@ async function saveEditGroup(groupId) {
 
 async function addGroupBefore(groupIndex) {
   meta.value = await invoke('add_group_before', { groupIndex })
+  const g = meta.value.groups?.[groupIndex]
+  if (g) {
+    editingGroupId.value = g.id
+    editingGroupName.value = g.groupName || ''
+  }
 }
 
 async function deleteGroup(groupId) {
@@ -1300,17 +1740,55 @@ async function selectSameCodeOrder(order) {
   await runSameCodeFilter()
 }
 
+async function runCompoundAnalyze(splitKind, rank) {
+  if (!meta.value.loaded || compoundBusy.value) return
+  const kind = splitKind || 'all'
+  const rankMode = rank || 'any'
+  const keptExclude = [...compoundExcludedGroups.value]
+  clearSameCodeState()
+  compoundExcludedGroups.value = keptExclude
+  compoundSplitKind.value = kind
+  compoundRank.value = rankMode
+  compoundActive.value = true
+  const minScore = rankMode === 'both' ? 2 : rankMode === 'one' ? 1 : 0
+  compoundBusy.value = true
+  setProgressTip('正在分析可拆分词条（主表 + import_tables）...')
+  try {
+    const res = await invoke('analyze_compound_entries', {
+      session: 'main',
+      minScore,
+      splitKind: kind,
+      excludeGroupNames: keptExclude,
+    })
+    compoundReport.value = res.report
+    meta.value = res.meta
+    isIndicatorListMode.value = true
+    resetScroll()
+    const kindLabel = kind === 'twoWords' ? '两词' : kind === 'wordChar' ? '词+字' : '全部'
+    const rankLabel = rankMode === 'both' ? '双首位' : rankMode === 'one' ? '含首位' : '不限首位'
+    const cur = meta.value.viewWordCount
+    const exclN = keptExclude.length
+    showTip(
+      cur > 0
+        ? `${kindLabel}·${rankLabel}：当前表 ${cur} 条（两词 ${res.report.twoWordsCount} / 词+字 ${res.report.wordCharCount}${exclN ? `，排除 ${exclN} 组` : ''}）`
+        : `${kindLabel}·${rankLabel}：当前表无命中（两词 ${res.report.twoWordsCount} / 词+字 ${res.report.wordCharCount}${exclN ? `，排除 ${exclN} 组` : ''}）`,
+      4000,
+    )
+  } catch (err) {
+    compoundActive.value = false
+    compoundReport.value = null
+    showTip(parseErrorMessage(err, '可拆分分析失败'), 4000)
+  } finally {
+    compoundBusy.value = false
+    clearProgressTip()
+  }
+}
+
 async function checkErrorWords(single) {
   clearSameCodeState()
   isIndicatorListMode.value = meta.value.isGroupMode
   meta.value = await invoke('check_error_words', { session: 'main', single })
   resetScroll()
-}
-
-async function correctErrorWords() {
-  const res = await invoke('correct_selected_words', { session: 'main' })
-  meta.value = res.meta
-  showTip(`纠正 ${res.corrected} 个，无法识别 ${res.failed} 个`)
 }
 
 async function toggleFileListDropDown() {
@@ -1340,14 +1818,16 @@ async function setDropdownActiveIndex(fileIndex) {
 }
 
 async function moveWordsToTargetDict() {
+  const keepCompound = compoundActive.value
   try {
     meta.value = await invoke('move_selected_to_target', {
       session: 'main',
       groupIndex: dropdownActiveGroupIndex.value,
     })
-    clearSameCodeState()
+    clearSameCodeState({ keepCompound })
     showTip('移动成功')
     resetDropList()
+    if (keepCompound) await resumeCompoundAfterMutation()
   } catch (err) {
     showTip(parseErrorMessage(err))
   }
@@ -1358,29 +1838,6 @@ function resetDropList() {
   dropdownActiveFileIndex.value = -1
   dropdownActiveGroupIndex.value = -1
   targetDict.value = null
-}
-
-async function addSelectionToPinyin() {
-  if (isPinyinAddBusy.value) return
-  isPinyinAddBusy.value = true
-  setProgressTip('正在转换并写入拼音词库...')
-  try {
-    const report = await invoke('add_selection_to_pinyin')
-    if (report.addedCount === 0) {
-      if (report.failed.length) showTip(`无法生成拼音：${report.failed.join('、')}`)
-      else if (report.skipped.length) showTip(`词条已存在于拼音词库：${report.skipped.join('、')}`)
-    } else {
-      let msg = `已添加 ${report.addedCount} 条到拼音词库`
-      if (report.skipped.length) msg += `，跳过 ${report.skipped.length} 条已存在`
-      if (report.failed.length) msg += `，${report.failed.length} 条无法生成拼音`
-      showTip(msg)
-    }
-  } catch (err) {
-    showTip(parseErrorMessage(err, '添加到拼音词库失败'), 4000)
-  } finally {
-    isPinyinAddBusy.value = false
-    clearProgressTip()
-  }
 }
 
 async function openCurrentYaml() {
@@ -1433,35 +1890,6 @@ async function checkFileBackupExistence() {
     }
   } catch {
     // ignore
-  }
-}
-
-async function getOnlineCategories() {
-  if (!config.value.userInfo || !config.value.userInfo.token) return
-  try {
-    const res = await invoke('api_request', { method: 'GET', path: 'category/list' })
-    categories.value = Array.isArray(res.data) ? res.data : []
-  } catch {
-    // ignore
-  }
-}
-
-async function uploadChosenWordsToServer() {
-  if (!ensureLoggedIn()) return
-  try {
-    const res = await invoke('upload_selected_words', {
-      categoryId: selectedCategoryId.value,
-      deleteAfter: isDeleteAfterUpload.value,
-    })
-    let msg = `添加 ${res.data?.addedCount || 0} 条`
-    if (res.data?.existCount > 0) msg += `，已存在词条 ${res.data.existCount} 条`
-    showTip([res.message, msg])
-    if (res.meta) {
-      meta.value = res.meta
-      if (config.value.autoDeployOnDelete) await saveCurrentDict()
-    }
-  } catch (err) {
-    showTip(parseErrorMessage(err, '上传失败'), 4000)
   }
 }
 
@@ -1672,20 +2100,14 @@ onMounted(async () => {
   applyAppearance(config.value)
   await refreshFileList()
   await loadDict(null)
-  getOnlineCategories()
   ensureAutoSyncSchedule()
 
   unlistenConfig = await listen('config-updated', async (event) => {
-    const prevUid = config.value.userInfo?.uid
-    const prevBase = config.value.baseURL
     const prevRime = config.value.rimeHomeDir
     config.value = event.payload
     applyAppearance(config.value)
     if (config.value.rimeHomeDir !== prevRime) {
       await refreshFileList()
-    }
-    if (config.value.userInfo && (config.value.userInfo.uid !== prevUid || config.value.baseURL !== prevBase)) {
-      getOnlineCategories()
     }
     ensureAutoSyncSchedule()
   })
@@ -1698,6 +2120,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize)
   window.removeEventListener('keydown', onKeydown)
+  resetCatalogDrag()
   if (mediaQuery && onMediaChange) mediaQuery.removeEventListener('change', onMediaChange)
   if (autoSyncInterval) clearInterval(autoSyncInterval)
   if (autoSyncDebounce) clearTimeout(autoSyncDebounce)

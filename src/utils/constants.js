@@ -1,5 +1,14 @@
 export const DEFAULT_BASE_URL = 'https://kylebing.cn/wubi/portal/'
 export const USER_DICT_FILE_NAME = 'wubi86_jidian_user.dict.yaml'
+export const EXTRA_DICT_FILE_NAME = 'wubi86_jidian_extra.dict.yaml'
+
+/** 是否管理员（登录返回 role=admin 或 group_id=1） */
+export function isAdminUser(userInfo) {
+  if (!userInfo) return false
+  if (userInfo.role === 'admin') return true
+  const gid = userInfo.group_id ?? userInfo.groupId
+  return Number(gid) === 1
+}
 export const AUTO_SYNC_INTERVAL_MS = 10 * 60 * 1000
 export const AUTO_SYNC_AFTER_SAVE_MS = 3000
 export const PAID_NOTE = '注册需要付费。'
@@ -53,6 +62,11 @@ export const DEFAULT_WORD_OPERATIONS = {
   delete: true,
 }
 
+/** 右侧工具面板：当前 Tab + 同步「更多」展开（仅存 localStorage） */
+export const TOOL_PANEL_TAB_STORAGE_KEY = 'wubi-dict-editor:toolPanelTab'
+export const DEFAULT_TOOL_PANEL_TAB = 'check'
+export const TOOL_PANEL_SYNC_MORE_KEY = 'wubi-dict-editor:toolPanelSyncMore'
+
 export const DEFAULT_CONFIG = {
   initFileName: USER_DICT_FILE_NAME,
   baseURL: DEFAULT_BASE_URL,
@@ -74,5 +88,6 @@ export const DEFAULT_CONFIG = {
   fileNameList: [],
   mainDictFileName: 'wubi86_jidian.dict.yaml',
   pinyinDictFileName: 'pinyin_simp.dict.yaml',
+  compoundExcludeGroups: {},
   userInfo: null,
 }

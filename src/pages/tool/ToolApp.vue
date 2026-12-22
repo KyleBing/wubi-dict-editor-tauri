@@ -300,7 +300,7 @@
           <div class="count">选<span class="number">{{ meta.selectedCount }}</span></div>
         </div>
       </div>
-      <div class="tip" :title="tipDisplayText">{{ tipDisplayText }}</div>
+      <div class="tip" :title="tipDisplayText"><span>{{ tipDisplayText }}</span></div>
     </div>
 </template>
 

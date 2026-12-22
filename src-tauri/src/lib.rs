@@ -1,3 +1,4 @@
+mod analyze;
 mod api;
 mod commands;
 mod common_chars;
@@ -7,6 +8,7 @@ mod dict_map;
 mod diff;
 mod pinyin;
 mod state;
+mod update;
 
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -93,6 +95,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     let about_menu = SubmenuBuilder::new(app, "关于")
         .item(&PredefinedMenuItem::minimize(app, Some("最小化"))?)
         .item(&MenuItemBuilder::with_id("open_about", "关于五笔码表助手").build(app)?)
+        .item(&MenuItemBuilder::with_id("open_update", "检查更新").build(app)?)
         .separator()
         .item(&PredefinedMenuItem::quit(app, Some("退出"))?)
         .build()?;
@@ -173,6 +176,9 @@ pub fn run() {
                 "open_about" => {
                     let _ = open_config_window(app, Some("about"));
                 }
+                "open_update" => {
+                    let _ = open_config_window(app, Some("update"));
+                }
                 "open_tool" => {
                     let _ = open_or_focus_window(app, "tool");
                 }
@@ -246,7 +252,9 @@ pub fn run() {
             commands::select_toggle,
             commands::select_range,
             commands::select_all,
+            commands::select_group,
             commands::select_clear,
+            commands::get_selected_word_ids,
             commands::add_word,
             commands::update_word,
             commands::delete_word,
@@ -258,6 +266,7 @@ pub fn run() {
             commands::check_repetition,
             commands::check_same_code_with_single,
             commands::check_error_words,
+            commands::analyze_compound_entries,
             commands::correct_selected_words,
             commands::generate_codes_for_all,
             commands::remove_priority_zero,
@@ -266,6 +275,7 @@ pub fn run() {
             commands::delete_group,
             commands::rename_group,
             commands::move_group,
+            commands::reorder_group,
             commands::get_words_redundancy,
             commands::search_same_code_all,
             commands::save_main_dict,
@@ -288,12 +298,15 @@ pub fn run() {
             commands::api_request,
             commands::upload_selected_words,
             commands::update_extra_dict,
+            commands::extra_word_modify,
+            commands::extra_words_delete,
             commands::sync_compare_remote,
             commands::sync_upload,
             commands::sync_download_overwrite,
             commands::sync_increase,
             commands::run_auto_sync_user_dict,
             commands::open_window,
+            commands::check_app_update,
         ]);
 
     builder
@@ -321,6 +334,24 @@ mod tests {
     }
 
     #[test]
+    fn test_extra_dict_persists_remote_ids() {
+        let yaml = "---\nname: wubi86_jidian_extra\ndict_grouped: true\n...\n## 5\t汽车\n朗逸\tyvqk\t\t\t1001\n验车\tcwlg\t20\t备注\t1002\n";
+        let d = Dict::parse_yaml(yaml, "wubi86_jidian_extra.dict.yaml", "", false).unwrap();
+        assert_eq!(d.groups.len(), 1);
+        assert_eq!(d.groups[0].id, 5);
+        assert_eq!(d.groups[0].group_name, "汽车");
+        assert_eq!(d.groups[0].dict[0].id, 1001);
+        assert_eq!(d.groups[0].dict[1].id, 1002);
+        assert_eq!(d.groups[0].dict[1].note, "备注");
+        let out = d.serialize_yaml();
+        assert!(out.contains("## 5\t汽车"));
+        assert!(out.contains("\t1001"));
+        assert!(out.contains("\t1002"));
+        let d2 = Dict::parse_yaml(&out, "wubi86_jidian_extra.dict.yaml", "", false).unwrap();
+        assert_eq!(d2.groups[0].dict[0].id, 1001);
+        assert_eq!(d2.groups[0].dict[1].id, 1002);
+    }
+
     fn test_parse_and_serialize_yaml_grouped() {
         let yaml = "---\nname: g\ndict_grouped: true\n...\n## 常用\n工作\taw\t10\n\n## 技术\n代码\twd\n";
         let d = Dict::parse_yaml(yaml, "g.dict.yaml", "", false).unwrap();

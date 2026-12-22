@@ -2,6 +2,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -12,6 +13,7 @@ pub const CONFIG_FILE_NAME: &str = "config.json";
 pub const CONFIG_DICT_MAP_FILE_NAME: &str = "dict_map.txt";
 pub const SYNC_MAX_WORD_COUNT: usize = 40_000;
 pub const USER_DICT_FILE_NAME: &str = "wubi86_jidian_user.dict.yaml";
+pub const EXTRA_DICT_FILE_NAME: &str = "wubi86_jidian_extra.dict.yaml";
 pub const WEASEL_DEPLOYER: &str = "WeaselDeployer.exe";
 
 const LEGACY_ONLINE_BASE_URLS: &[&str] = &[
@@ -95,6 +97,9 @@ pub struct AppConfig {
     pub main_dict_file_name: String,
     #[serde(default = "default_pinyin_dict_file_name")]
     pub pinyin_dict_file_name: String,
+    /// 可拆分分析：按码表文件名记住排除的分组名
+    #[serde(default)]
+    pub compound_exclude_groups: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub user_info: Option<Value>,
     #[serde(flatten)]
@@ -155,6 +160,7 @@ impl Default for AppConfig {
             file_name_list: Vec::new(),
             main_dict_file_name: default_main_dict_file_name(),
             pinyin_dict_file_name: default_pinyin_dict_file_name(),
+            compound_exclude_groups: BTreeMap::new(),
             user_info: None,
             extra: Map::new(),
         }
