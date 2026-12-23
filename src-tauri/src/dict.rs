@@ -690,8 +690,29 @@ impl Dict {
     }
 
     pub fn add_new_word(&mut self, word: String, code: String, priority: String, note: String, group_index: i64) {
-        let id = self.last_index;
-        self.last_index += 1;
+        self.add_new_word_with_id(None, word, code, priority, note, group_index);
+    }
+
+    /// `forced_id`：扩展词库管理员添加时写入线上返回的词条 id。
+    pub fn add_new_word_with_id(
+        &mut self,
+        forced_id: Option<u64>,
+        word: String,
+        code: String,
+        priority: String,
+        note: String,
+        group_index: i64,
+    ) {
+        let id = if let Some(fid) = forced_id {
+            if fid >= self.last_index {
+                self.last_index = fid.saturating_add(1);
+            }
+            fid
+        } else {
+            let id = self.last_index;
+            self.last_index += 1;
+            id
+        };
         let w = Word {
             id,
             code,

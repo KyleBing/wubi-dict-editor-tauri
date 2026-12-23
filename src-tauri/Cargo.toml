@@ -1,6 +1,6 @@
 [package]
 name = "wubi-dict-editor-tauri"
-version = "2.0.1"
+version = "2.0.2"
 description = "五笔码表管理工具"
 authors = ["KyleBing <kylebing@163.com>"]
 edition = "2021"
@@ -28,6 +28,7 @@ base64 = "0.22"
 hostname = "0.4"
 chrono = { version = "0.4", features = ["clock"] }
 rand = "0.9"
+regex = "1"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-global-shortcut = "2"

@@ -75,6 +75,22 @@
 
       <div class="input-item">
         <input
+          class="code"
+          ref="domInputCode"
+          @focus="isSearchbarFocused = true"
+          @focusout="isSearchbarFocused = false"
+          @keyup.enter="enterKeyPressed"
+          v-model="code"
+          type="text"
+          placeholder="*编码"
+        />
+        <div @click="code = ''" v-show="code" class="btn-clear">
+          <img src="/assets/img/delete_white.svg" alt="clear" />
+        </div>
+      </div>
+
+      <div class="input-item">
+        <input
           class="word"
           ref="domInputWord"
           @focus="isSearchbarFocused = true"
@@ -99,22 +115,6 @@
       </div>
 
       <div class="input-item">
-        <input
-          class="code"
-          ref="domInputCode"
-          @focus="isSearchbarFocused = true"
-          @focusout="isSearchbarFocused = false"
-          @keyup.enter="enterKeyPressed"
-          v-model="code"
-          type="text"
-          placeholder="*编码"
-        />
-        <div @click="code = ''" v-show="code" class="btn-clear">
-          <img src="/assets/img/delete_white.svg" alt="clear" />
-        </div>
-      </div>
-
-      <div class="input-item">
         <input class="priority" @keyup.enter="enterKeyPressed" v-model="priority" type="text" placeholder="权重" />
         <div @click="priority = ''" v-show="priority" class="btn-clear">
           <img src="/assets/img/delete_white.svg" alt="clear" />
@@ -130,15 +130,26 @@
 
       <div class="btn btn-primary" @click="addNewWord">添加</div>
       <div class="btn btn-primary" @click="search">搜索</div>
+      <div class="search-regex-check" title="勾选后，词条和编码按正则匹配">
+        <input
+          id="searchUseRegex"
+          v-model="searchUseRegex"
+          type="checkbox"
+          @change="onSearchRegexToggle"
+        />
+        <label class="checkbox" for="searchUseRegex"></label>
+        <label for="searchUseRegex">正则</label>
+      </div>
       <div
         class="btn btn-roseo"
-        v-show="meta.selectedCount > 0 && (!isExtraDict || canManageExtraOnline)"
+        v-show="meta.selectedCount > 0"
         :title="canManageExtraOnline ? '删除本地并同步线上扩展词库' : '删除'"
         @click="deleteSelected"
       >删除</div>
       <p class="notice" v-if="isDictLoading">正在载入码表，请稍候...</p>
-      <p class="notice" v-else-if="canManageExtraOnline">扩展词库管理员：编辑/删除将同步线上与本地</p>
-      <p class="notice" v-else-if="isSameCodeMode">显示格式：<b>编码</b> - 词条 - 权重 - 备注 - 标识</p>
+      <p class="notice" v-else-if="canManageExtraOnline">扩展词库管理员：增删改将同步线上与本地</p>
+      <p class="notice" v-else-if="isExtraDict">扩展词库可本地增删改查；更新线上扩展词库会覆盖本地修改</p>
+      <p class="notice" v-else-if="isSameCodeMode || compoundActive">显示格式：<b>编码</b> - 词条 - 权重 - 备注 - 标识</p>
       <p class="notice" v-else>显示格式：<b>编码</b> - 词条 - 权重 - 备注 - id</p>
     </div>
 
@@ -204,7 +215,7 @@
                   <div
                     v-if="showIndicatorColumn"
                     :title="item.indicator || '标识'"
-                    :class="['indicator', (isSameCodeMode || compoundActive) ? 'indicator-same-code' : 'indicator-group']"
+                    :class="['indicator', compoundActive ? 'indicator-compound' : (isSameCodeMode ? 'indicator-same-code' : 'indicator-group')]"
                   >{{ item.indicator }}</div>
                   <div v-if="!isSameCodeMode && !compoundActive" class="id">{{ item.id }}</div>
                   <div v-if="showWordOperations" class="operation">
@@ -341,7 +352,7 @@
                   <div
                     v-if="showIndicatorColumn"
                     :title="item.indicator || '标识'"
-                    :class="['indicator', (isSameCodeMode || compoundActive) ? 'indicator-same-code' : 'indicator-group']"
+                    :class="['indicator', compoundActive ? 'indicator-compound' : (isSameCodeMode ? 'indicator-same-code' : 'indicator-group')]"
                   >{{ item.indicator }}</div>
                   <div v-if="!isSameCodeMode && !compoundActive" class="id">{{ item.id }}</div>
                   <div v-if="showWordOperations" class="operation">
@@ -394,10 +405,10 @@
                   @click="updateExtraDict"
                 >更新线上扩展词库</div>
                 <div v-if="canManageExtraOnline" class="rp-meta-line mt-1">
-                  管理员：行内编辑/删除会同步线上数据库与本地文件
+                  管理员：增删改会同步线上数据库与本地文件
                 </div>
-                <div v-else-if="isExtraDict && !isAdmin" class="rp-meta-line mt-1">
-                  普通用户请点上方更新；改删扩展词条需管理员账号
+                <div v-else-if="isExtraDict" class="rp-meta-line mt-1">
+                  可本地增删改；点上方更新会用线上数据覆盖本地
                 </div>
               </div>
 
@@ -604,7 +615,7 @@
                   @click="resetInputs"
                 >显示全部</span>
               </div>
-              <div class="rp-sublabel" title="扫描主词库及其 import_tables 关联的五笔词库。两词=两端各≥2字；词+字=一词（≥2）+单字。★=拆分部件为其编码首位">可拆分词条</div>
+              <div class="rp-sublabel" title="扫描主词库及其 import_tables 关联的五笔词库。两词=两端各≥2字；词+字=一词（≥2）+单字。★=拆分部件为其编码首位。结果会标明该词条是否重码，以及同码词面">可拆分词条</div>
               <div v-if="meta.isGroupMode && meta.groups && meta.groups.length" class="rp-cascade mb-1">
                 <div class="rp-cascade-label">排除分组（点选后不作为被拆分对象，仍参与语料）</div>
                 <div class="rp-exclude-chips">
@@ -626,36 +637,54 @@
                 <div
                   :class="['btn rp-btn', compoundBusy ? 'btn-primary disabled' : (compoundActive && compoundSplitKind === 'twoWords' ? 'btn-blue' : 'btn-primary')]"
                   title="两端均为 ≥2 字的已有词条"
-                  @click="!compoundBusy && runCompoundAnalyze('twoWords', compoundRank)"
+                  @click="!compoundBusy && runCompoundAnalyze('twoWords', compoundRank, compoundSameCode)"
                 >两词</div>
                 <div
                   :class="['btn rp-btn', compoundBusy ? 'btn-primary disabled' : (compoundActive && compoundSplitKind === 'wordChar' ? 'btn-blue' : 'btn-primary')]"
                   title="一词（≥2字）+ 一个单字，两边都已在词库中"
-                  @click="!compoundBusy && runCompoundAnalyze('wordChar', compoundRank)"
+                  @click="!compoundBusy && runCompoundAnalyze('wordChar', compoundRank, compoundSameCode)"
                 >词+字</div>
                 <div
                   :class="['btn rp-btn', compoundBusy ? 'btn-primary disabled' : (compoundActive && compoundSplitKind === 'all' ? 'btn-blue' : 'btn-primary')]"
                   title="两词与词+字都包含"
-                  @click="!compoundBusy && runCompoundAnalyze('all', compoundRank)"
+                  @click="!compoundBusy && runCompoundAnalyze('all', compoundRank, compoundSameCode)"
                 >{{ compoundBusy ? '分析中…' : '全部' }}</div>
               </div>
               <div class="rp-cascade-label">编码首位</div>
-              <div class="rp-grid cols-3 rp-grid-tight">
+              <div class="rp-grid cols-3 mb-1 rp-grid-tight">
                 <div
                   :class="['btn rp-btn', compoundBusy ? 'btn-primary disabled' : (compoundActive && compoundRank === 'any' ? 'btn-blue' : 'btn-primary')]"
                   title="不限拆分部件是否编码首位"
-                  @click="!compoundBusy && runCompoundAnalyze(compoundSplitKind || 'all', 'any')"
+                  @click="!compoundBusy && runCompoundAnalyze(compoundSplitKind || 'all', 'any', compoundSameCode)"
                 >不限</div>
                 <div
                   :class="['btn rp-btn', compoundBusy ? 'btn-primary disabled' : (compoundActive && compoundRank === 'both' ? 'btn-blue' : 'btn-primary')]"
                   title="两个拆分部件均为其编码首位"
-                  @click="!compoundBusy && runCompoundAnalyze(compoundSplitKind || 'all', 'both')"
+                  @click="!compoundBusy && runCompoundAnalyze(compoundSplitKind || 'all', 'both', compoundSameCode)"
                 >双首位</div>
                 <div
                   :class="['btn rp-btn', compoundBusy ? 'btn-primary disabled' : (compoundActive && compoundRank === 'one' ? 'btn-blue' : 'btn-primary')]"
                   title="至少一个拆分部件为其编码首位"
-                  @click="!compoundBusy && runCompoundAnalyze(compoundSplitKind || 'all', 'one')"
+                  @click="!compoundBusy && runCompoundAnalyze(compoundSplitKind || 'all', 'one', compoundSameCode)"
                 >含首位</div>
+              </div>
+              <div class="rp-cascade-label">重码</div>
+              <div class="rp-grid cols-3 rp-grid-tight">
+                <div
+                  :class="['btn rp-btn', compoundBusy ? 'btn-primary disabled' : (compoundActive && compoundSameCode === 'any' ? 'btn-blue' : 'btn-primary')]"
+                  title="不限该词条是否与其它词面同码"
+                  @click="!compoundBusy && runCompoundAnalyze(compoundSplitKind || 'all', compoundRank, 'any')"
+                >不限</div>
+                <div
+                  :class="['btn rp-btn', compoundBusy ? 'btn-primary disabled' : (compoundActive && compoundSameCode === 'has' ? 'btn-blue' : 'btn-primary')]"
+                  title="只看编码还对应其它词面的词条"
+                  @click="!compoundBusy && runCompoundAnalyze(compoundSplitKind || 'all', compoundRank, 'has')"
+                >有重码</div>
+                <div
+                  :class="['btn rp-btn', compoundBusy ? 'btn-primary disabled' : (compoundActive && compoundSameCode === 'none' ? 'btn-blue' : 'btn-primary')]"
+                  title="只看编码没有其它词面的词条"
+                  @click="!compoundBusy && runCompoundAnalyze(compoundSplitKind || 'all', compoundRank, 'none')"
+                >无重码</div>
               </div>
               <div v-if="compoundReport" class="rp-compound-report">
                 <div class="rp-compound-stats">
@@ -670,6 +699,10 @@
                   <div class="rp-stat">
                     <span class="rp-stat-n">{{ compoundReport.currentHitCount }}</span>
                     <span class="rp-stat-l">当前表</span>
+                  </div>
+                  <div class="rp-stat" title="当前表可拆分命中中，编码还对应其它词面的条数">
+                    <span class="rp-stat-n">{{ compoundReport.currentSameCodeCount || 0 }}</span>
+                    <span class="rp-stat-l">有重码</span>
                   </div>
                 </div>
 
@@ -717,6 +750,91 @@
               </div>
             </div>
 
+            <!-- 当前列表或选中词条的正则替换 -->
+            <div v-show="activeToolTab === 'replace'" class="content rp-content">
+              <div class="rp-sublabel" title="对当前列表或选中词条做查找替换。勾选正则后，查找支持 []() 等符号，替换可用 $1、$&">批量替换</div>
+              <div class="rp-meta-line mb-1">当前列表 {{ meta.viewWordCount }} 条 · 已选 {{ meta.selectedCount }} 条</div>
+              <div class="rp-cascade-label">应用范围</div>
+              <div class="rp-grid cols-2 mb-1 rp-grid-tight">
+                <div
+                  :class="['btn rp-btn', batchReplaceScope === 'all' ? 'btn-blue' : 'btn-primary']"
+                  title="处理当前列表中的全部词条"
+                  @click="batchReplaceScope = 'all'"
+                >全部</div>
+                <div
+                  :class="['btn rp-btn', batchReplaceScope === 'selected' ? 'btn-blue' : 'btn-primary']"
+                  title="只处理已选中的词条"
+                  @click="batchReplaceScope = 'selected'"
+                >选中</div>
+              </div>
+              <div class="rp-cascade-label">处理字段</div>
+              <div class="rp-grid cols-3 mb-1 rp-grid-tight">
+                <div
+                  v-for="item in batchReplaceFields"
+                  :key="item.value"
+                  :class="['btn rp-btn', batchReplaceField === item.value ? 'btn-blue' : 'btn-primary']"
+                  @click="batchReplaceField = item.value"
+                >{{ item.label }}</div>
+              </div>
+              <div class="rp-cascade-label">{{ batchReplaceUseRegex ? '查找（正则）' : '查找' }}</div>
+              <input
+                v-model="batchReplacePattern"
+                class="rp-input mb-1"
+                type="text"
+                :placeholder="batchReplaceUseRegex ? '例如 ^kh(.*)$' : '要查找的文字'"
+                spellcheck="false"
+              />
+              <div class="rp-cascade-label">替换为</div>
+              <input
+                v-model="batchReplaceReplacement"
+                class="rp-input mb-1"
+                type="text"
+                :placeholder="batchReplaceUseRegex ? '可用 $1、$&，留空则删除匹配' : '替换成的文字，留空则删除匹配'"
+                spellcheck="false"
+              />
+              <div class="rp-inline-check mb-1">
+                <input id="batchReplaceUseRegex" v-model="batchReplaceUseRegex" type="checkbox" />
+                <label class="checkbox" for="batchReplaceUseRegex"></label>
+                <label for="batchReplaceUseRegex">正则</label>
+              </div>
+              <div class="rp-inline-check mb-1">
+                <input id="batchReplaceIgnoreCase" v-model="batchReplaceIgnoreCase" type="checkbox" />
+                <label class="checkbox" for="batchReplaceIgnoreCase"></label>
+                <label for="batchReplaceIgnoreCase">忽略大小写</label>
+              </div>
+              <div class="rp-inline-check mb-1">
+                <input id="batchReplaceAll" v-model="batchReplaceAll" type="checkbox" />
+                <label class="checkbox" for="batchReplaceAll"></label>
+                <label for="batchReplaceAll">替换字段内全部匹配</label>
+              </div>
+              <div class="rp-grid cols-2 mt-1">
+                <div
+                  :class="['btn rp-btn', batchReplaceBusy ? 'btn-primary disabled' : 'btn-primary']"
+                  @click="!batchReplaceBusy && previewBatchReplace()"
+                >预览</div>
+                <div
+                  :class="['btn rp-btn', batchReplaceBusy || !batchReplacePreview || !batchReplacePreview.matchCount ? 'btn-primary disabled' : 'btn-blue']"
+                  @click="!(batchReplaceBusy || !batchReplacePreview || !batchReplacePreview.matchCount) && applyBatchReplace()"
+                >应用替换</div>
+              </div>
+              <div v-if="batchReplacePreview" class="rp-replace-preview">
+                <div class="rp-meta-line">
+                  将改 {{ batchReplacePreview.matchCount }} / {{ batchReplacePreview.viewCount }} 条{{ batchReplaceScope === 'selected' ? '（选中）' : '（全部）' }}
+                </div>
+                <div
+                  v-for="(s, i) in (batchReplacePreview.samples || [])"
+                  :key="`${s.id}-${s.field}-${i}`"
+                  class="rp-replace-sample"
+                  :title="`${s.field}：${s.before} → ${s.after}`"
+                >
+                  <span class="rp-replace-field">{{ s.field }}</span>
+                  <span class="rp-replace-before">{{ s.before || '（空）' }}</span>
+                  <span class="rp-replace-arrow">→</span>
+                  <span class="rp-replace-after">{{ s.after || '（空）' }}</span>
+                </div>
+              </div>
+            </div>
+
             <!-- 整理与工具 -->
             <div v-show="activeToolTab === 'tools'" class="content rp-content">
               <div class="rp-grid cols-2 rp-stack-grid">
@@ -738,6 +856,11 @@
           <div class="count">总<span class="number">{{ meta.totalCount }}</span></div>
           <div class="count" v-if="meta.totalCount !== meta.viewWordCount">显<span class="number">{{ meta.viewWordCount }}</span></div>
           <div class="count">选<span class="number">{{ meta.selectedCount }}</span></div>
+        </div>
+        <div class="footer-select">
+          <div class="footer-select-btn is-all" title="全选当前列表" @click="selectAllWords">全选</div>
+          <div class="footer-select-btn is-clear" title="清除当前选择" @click="selectClearWords">清选</div>
+          <div class="footer-select-btn is-invert" title="反选当前列表" @click="selectInvertWords">反选</div>
         </div>
         <div class="link-list">
           <div class="link origin" @click="openCurrentYaml">{{ meta.fileName }}</div>
@@ -787,16 +910,16 @@ const listItemHeight = computed(() => getListItemMetrics(config.value.fontSize).
 const wordOps = computed(() => ({ ...DEFAULT_WORD_OPERATIONS, ...(config.value.wordOperations || {}) }))
 const isExtraDict = computed(() => meta.value.fileName === EXTRA_DICT_FILE_NAME)
 const isAdmin = computed(() => isAdminUser(config.value.userInfo))
-/** 扩展词库仅管理员可编辑/删除（同步线上+本地） */
+/** 扩展词库管理员操作时同步线上；其他人同样可本地增删改查 */
 const canManageExtraOnline = computed(() => isExtraDict.value && isAdmin.value)
 const showWordOperations = computed(() => {
-  if (isExtraDict.value) return canManageExtraOnline.value
+  if (isExtraDict.value) return wordOps.value.edit || wordOps.value.delete
   return wordOps.value.moveUpDown || wordOps.value.swapPriority || wordOps.value.edit || wordOps.value.delete
 })
 const showMoveOps = computed(() => !isExtraDict.value && wordOps.value.moveUpDown)
 const showSwapOps = computed(() => !isExtraDict.value && wordOps.value.swapPriority)
-const showEditOp = computed(() => isExtraDict.value ? canManageExtraOnline.value : wordOps.value.edit)
-const showDeleteOp = computed(() => isExtraDict.value ? canManageExtraOnline.value : wordOps.value.delete)
+const showEditOp = computed(() => wordOps.value.edit)
+const showDeleteOp = computed(() => wordOps.value.delete)
 const isSysDark = ref(systemPrefersDark())
 const meta = ref(emptySessionMeta())
 const rawFileList = ref([])
@@ -808,7 +931,7 @@ const compareSeparator = ref('\t')
 function loadToolPanelTab() {
   try {
     const raw = localStorage.getItem(TOOL_PANEL_TAB_STORAGE_KEY)
-    if (raw && ['sync', 'compare', 'check', 'analyze', 'tools'].includes(raw)) return raw
+    if (raw && ['sync', 'compare', 'check', 'analyze', 'replace', 'tools'].includes(raw)) return raw
   } catch {
     /* ignore */
   }
@@ -842,6 +965,7 @@ const toolPanelTabs = computed(() => {
     { id: 'compare', label: '对比' },
     { id: 'check', label: '查重' },
     { id: 'analyze', label: '分析' },
+    { id: 'replace', label: '替换' },
     { id: 'tools', label: '工具' },
   )
   return tabs
@@ -899,6 +1023,7 @@ const compoundBusy = ref(false)
 const compoundActive = ref(false)
 const compoundSplitKind = ref('all') // 'twoWords' | 'wordChar' | 'all'
 const compoundRank = ref('any') // 'any' | 'both' | 'one'
+const compoundSameCode = ref('any') // 'any' | 'has' | 'none'
 const compoundReport = ref(null)
 const compoundExcludedGroups = ref([]) // groupName[]
 const compoundCorpusOpen = ref(true)
@@ -924,7 +1049,7 @@ function clearSameCodeState({ keepCompound = false } = {}) {
 /** 分析模式下改库后：保留筛选并重新分析，避免退回全表 */
 async function resumeCompoundAfterMutation() {
   if (!compoundActive.value) return
-  await runCompoundAnalyze(compoundSplitKind.value, compoundRank.value)
+  await runCompoundAnalyze(compoundSplitKind.value, compoundRank.value, compoundSameCode.value)
 }
 
 function restoreCompoundExcludeForFile(fileName) {
@@ -963,14 +1088,14 @@ function toggleCompoundExclude(groupName) {
   else list.push(groupName)
   compoundExcludedGroups.value = [...list]
   persistCompoundExclude()
-  if (compoundActive.value) runCompoundAnalyze(compoundSplitKind.value, compoundRank.value)
+  if (compoundActive.value) runCompoundAnalyze(compoundSplitKind.value, compoundRank.value, compoundSameCode.value)
 }
 
 function clearCompoundExclude() {
   if (!compoundExcludedGroups.value.length) return
   compoundExcludedGroups.value = []
   persistCompoundExclude()
-  if (compoundActive.value) runCompoundAnalyze(compoundSplitKind.value, compoundRank.value)
+  if (compoundActive.value) runCompoundAnalyze(compoundSplitKind.value, compoundRank.value, compoundSameCode.value)
 }
 
 function onWordMouseEnter(wordCode) {
@@ -1029,6 +1154,7 @@ const groupListRef = ref(null)
 
 const word = ref('')
 const code = ref('')
+const searchUseRegex = ref(false)
 const priority = ref('')
 const note = ref('')
 const wordsRedundancy = ref([])
@@ -1354,6 +1480,21 @@ async function selectGroup(groupIndex) {
   meta.value = await invoke('select_group', { session: 'main', groupIndex })
 }
 
+async function selectAllWords() {
+  if (!meta.value.loaded) return
+  meta.value = await invoke('select_all', { session: 'main' })
+}
+
+async function selectClearWords() {
+  if (!meta.value.loaded) return
+  meta.value = await invoke('select_clear', { session: 'main' })
+}
+
+async function selectInvertWords() {
+  if (!meta.value.loaded) return
+  meta.value = await invoke('select_invert', { session: 'main' })
+}
+
 async function resetInputs() {
   word.value = ''
   code.value = ''
@@ -1375,18 +1516,36 @@ async function addNewWord() {
   }
   try {
     clearSameCodeState()
-    meta.value = await invoke('add_word', {
-      session: 'main',
-      word: word.value,
-      code: code.value,
-      priority: priority.value,
-      note: note.value,
-    })
-    if (config.value.autoDeployOnAdd) {
-      await saveCurrentDict()
+    if (canManageExtraOnline.value) {
+      if (!ensureLoggedIn()) return
+      if (meta.value.activeGroupIndex < 0) {
+        showTip('请先选择分类再添加')
+        return
+      }
+      setProgressTip('正在添加线上扩展词条...')
+      meta.value = await invoke('extra_word_add', {
+        word: word.value,
+        code: code.value,
+        priority: priority.value,
+        note: note.value,
+      })
+      showTip('已添加（线上 + 本地）')
+    } else {
+      meta.value = await invoke('add_word', {
+        session: 'main',
+        word: word.value,
+        code: code.value,
+        priority: priority.value,
+        note: note.value,
+      })
+      if (config.value.autoDeployOnAdd) {
+        await saveCurrentDict()
+      }
     }
   } catch (err) {
-    showTip(parseErrorMessage(err))
+    showTip(parseErrorMessage(err, '添加失败'))
+  } finally {
+    clearProgressTip()
   }
 }
 
@@ -1394,12 +1553,130 @@ async function search() {
   clearSameCodeState()
   lastChosenRowIndex = null
   lastChosenGroupIndex = null
-  meta.value = await invoke('search_words', {
+  try {
+    meta.value = await invoke('search_words', {
+      session: 'main',
+      code: code.value,
+      word: word.value,
+      regex: searchUseRegex.value,
+    })
+    batchReplacePreview.value = null
+    resetScroll()
+  } catch (err) {
+    showTip(parseErrorMessage(err, '搜索失败'), 4000)
+  }
+}
+
+async function onSearchRegexToggle() {
+  // 关掉正则后，编码框恢复只保留字母
+  if (!searchUseRegex.value) {
+    const clean = code.value.replace(/[^A-Za-z ]/g, '')
+    if (clean !== code.value) code.value = clean
+  }
+  if (code.value || word.value) await search()
+}
+
+const batchReplaceFields = [
+  { value: 'code', label: '编码' },
+  { value: 'word', label: '词条' },
+  { value: 'priority', label: '权重' },
+  { value: 'note', label: '备注' },
+  { value: 'all', label: '全部' },
+]
+const batchReplaceField = ref('code')
+const batchReplacePattern = ref('')
+const batchReplaceReplacement = ref('')
+const batchReplaceIgnoreCase = ref(false)
+const batchReplaceAll = ref(true)
+const batchReplaceUseRegex = ref(false)
+const batchReplaceScope = ref('all')
+const batchReplacePreview = ref(null)
+const batchReplaceBusy = ref(false)
+
+watch(
+  [batchReplaceField, batchReplacePattern, batchReplaceReplacement, batchReplaceIgnoreCase, batchReplaceAll, batchReplaceUseRegex, batchReplaceScope],
+  () => {
+    batchReplacePreview.value = null
+  },
+)
+
+// 选中范围下，勾选变化后预览作废
+watch(
+  () => meta.value.revision,
+  () => {
+    if (batchReplaceScope.value === 'selected') batchReplacePreview.value = null
+  },
+)
+
+function batchReplacePayload() {
+  return {
     session: 'main',
-    code: code.value,
-    word: word.value,
-  })
-  resetScroll()
+    field: batchReplaceField.value,
+    pattern: batchReplacePattern.value,
+    replacement: batchReplaceReplacement.value,
+    ignoreCase: batchReplaceIgnoreCase.value,
+    replaceAll: batchReplaceAll.value,
+    regex: batchReplaceUseRegex.value,
+    scope: batchReplaceScope.value,
+  }
+}
+
+async function previewBatchReplace() {
+  if (!meta.value.loaded || batchReplaceBusy.value) return
+  if (batchReplaceScope.value === 'selected' && !(meta.value.selectedCount > 0)) {
+    showTip('未选中词条')
+    return
+  }
+  batchReplaceBusy.value = true
+  try {
+    batchReplacePreview.value = await invoke('preview_batch_replace', batchReplacePayload())
+    const n = batchReplacePreview.value.matchCount || 0
+    showTip(
+      n > 0
+        ? `预览：将改 ${n} 条`
+        : (batchReplaceScope.value === 'selected' ? '选中词条没有可替换的匹配' : '当前列表没有可替换的匹配'),
+      2500,
+    )
+  } catch (err) {
+    batchReplacePreview.value = null
+    showTip(parseErrorMessage(err, '预览失败'), 4000)
+  } finally {
+    batchReplaceBusy.value = false
+  }
+}
+
+async function applyBatchReplace() {
+  if (!meta.value.loaded || batchReplaceBusy.value) return
+  if (batchReplaceScope.value === 'selected' && !(meta.value.selectedCount > 0)) {
+    showTip('未选中词条')
+    return
+  }
+  if (!batchReplacePreview.value || !batchReplacePreview.value.matchCount) {
+    showTip('请先预览，确认有可替换的词条')
+    return
+  }
+  const keepCompound = compoundActive.value
+  batchReplaceBusy.value = true
+  setProgressTip(
+    canManageExtraOnline.value
+      ? '正在替换并同步线上...'
+      : (batchReplaceScope.value === 'selected' ? '正在替换选中词条...' : '正在替换当前列表...'),
+  )
+  try {
+    const res = await invoke('apply_batch_replace', batchReplacePayload())
+    meta.value = res.meta
+    batchReplacePreview.value = null
+    if (!canManageExtraOnline.value && config.value.autoDeployOnEdit) {
+      await saveCurrentDict()
+    }
+    if (keepCompound) await resumeCompoundAfterMutation()
+    showTip(`已替换 ${res.changed} 条`, 2500)
+  } catch (err) {
+    showTip(parseErrorMessage(err, '替换失败'), 4000)
+  } finally {
+    batchReplaceBusy.value = false
+    clearProgressTip()
+  }
 }
 
 function enterKeyPressed() {
@@ -1740,15 +2017,17 @@ async function selectSameCodeOrder(order) {
   await runSameCodeFilter()
 }
 
-async function runCompoundAnalyze(splitKind, rank) {
+async function runCompoundAnalyze(splitKind, rank, sameCode) {
   if (!meta.value.loaded || compoundBusy.value) return
   const kind = splitKind || 'all'
   const rankMode = rank || 'any'
+  const sameCodeMode = sameCode || 'any'
   const keptExclude = [...compoundExcludedGroups.value]
   clearSameCodeState()
   compoundExcludedGroups.value = keptExclude
   compoundSplitKind.value = kind
   compoundRank.value = rankMode
+  compoundSameCode.value = sameCodeMode
   compoundActive.value = true
   const minScore = rankMode === 'both' ? 2 : rankMode === 'one' ? 1 : 0
   compoundBusy.value = true
@@ -1759,6 +2038,7 @@ async function runCompoundAnalyze(splitKind, rank) {
       minScore,
       splitKind: kind,
       excludeGroupNames: keptExclude,
+      sameCode: sameCodeMode,
     })
     compoundReport.value = res.report
     meta.value = res.meta
@@ -1766,12 +2046,13 @@ async function runCompoundAnalyze(splitKind, rank) {
     resetScroll()
     const kindLabel = kind === 'twoWords' ? '两词' : kind === 'wordChar' ? '词+字' : '全部'
     const rankLabel = rankMode === 'both' ? '双首位' : rankMode === 'one' ? '含首位' : '不限首位'
+    const sameLabel = sameCodeMode === 'has' ? '有重码' : sameCodeMode === 'none' ? '无重码' : '不限重码'
     const cur = meta.value.viewWordCount
     const exclN = keptExclude.length
     showTip(
       cur > 0
-        ? `${kindLabel}·${rankLabel}：当前表 ${cur} 条（两词 ${res.report.twoWordsCount} / 词+字 ${res.report.wordCharCount}${exclN ? `，排除 ${exclN} 组` : ''}）`
-        : `${kindLabel}·${rankLabel}：当前表无命中（两词 ${res.report.twoWordsCount} / 词+字 ${res.report.wordCharCount}${exclN ? `，排除 ${exclN} 组` : ''}）`,
+        ? `${kindLabel}·${rankLabel}·${sameLabel}：当前表 ${cur} 条（两词 ${res.report.twoWordsCount} / 词+字 ${res.report.wordCharCount} / 重码 ${res.report.currentSameCodeCount || 0}${exclN ? `，排除 ${exclN} 组` : ''}）`
+        : `${kindLabel}·${rankLabel}·${sameLabel}：当前表无命中（两词 ${res.report.twoWordsCount} / 词+字 ${res.report.wordCharCount}${exclN ? `，排除 ${exclN} 组` : ''}）`,
       4000,
     )
   } catch (err) {
@@ -2034,6 +2315,11 @@ async function runAutoSync() {
 // ==================== Watchers & Lifecycle ====================
 
 watch(code, (val) => {
+  // 正则搜索时编码框要能输入 ^ $ ( ) 等符号
+  if (searchUseRegex.value) {
+    wordsRedundancy.value = []
+    return
+  }
   const clean = val.replace(/[^A-Za-z ]/g, '')
   if (clean !== val) {
     code.value = clean
@@ -2050,6 +2336,8 @@ watch(code, (val) => {
 })
 
 watch(word, async (val) => {
+  // 正则搜索时不要按词条自动填编码
+  if (searchUseRegex.value) return
   if (/[a-z]/i.test(val)) return
   if (!val) {
     code.value = ''
@@ -2113,7 +2401,7 @@ onMounted(async () => {
   })
 
   unlistenFocus = await listen('window-focused', () => {
-    domInputWord.value?.focus()
+    domInputCode.value?.focus()
   })
 })
 

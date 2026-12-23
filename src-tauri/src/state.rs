@@ -3,6 +3,9 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 
+use regex::Regex;
+
+use crate::analyze::same_code_suffix;
 use crate::common_chars;
 use crate::config::{AppConfig, FileNamePair};
 use crate::dict::{Dict, GroupMeta, Word};
@@ -91,6 +94,7 @@ pub enum ViewMode {
         code: String,
         word: String,
         method: String,
+        regex: bool,
     },
     Length(usize),
     Repetition {
@@ -104,9 +108,66 @@ pub enum ViewMode {
     CompoundSplit,
 }
 
+/// 正则开启且模式非空时编译；空模式表示该字段不限制。
+fn compile_search_regex(pattern: &str, use_regex: bool) -> Result<Option<Regex>, String> {
+    if !use_regex || pattern.is_empty() {
+        return Ok(None);
+    }
+    Regex::new(pattern)
+        .map(Some)
+        .map_err(|e| format!("正则无效: {e}"))
+}
+
+/// 空关键字视为匹配；开启正则时用已编译模式，否则按包含匹配。
+fn search_field_hit(text: &str, pattern: &str, re: Option<&Regex>) -> bool {
+    if pattern.is_empty() {
+        return true;
+    }
+    if let Some(re) = re {
+        re.is_match(text)
+    } else {
+        text.contains(pattern)
+    }
+}
+
 impl DictSession {
     pub fn bump(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// 当前视图中的词条 id，顺序与列表一致。
+    pub fn view_word_ids(&self) -> Vec<u64> {
+        self.view
+            .iter()
+            .filter_map(|r| match r {
+                ViewRef::Word { word_id, .. } => Some(*word_id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 替换目标：全部为当前列表；选中为已勾选词条（列表内按显示顺序，其余按 id）。
+    pub fn replace_target_ids(&self, selected_only: bool) -> Vec<u64> {
+        if !selected_only {
+            return self.view_word_ids();
+        }
+        let mut ids = Vec::new();
+        let mut seen = AHashSet::new();
+        for id in self.view_word_ids() {
+            if self.selection.contains(&id) {
+                ids.push(id);
+                seen.insert(id);
+            }
+        }
+        let mut rest: Vec<u64> = self
+            .selection
+            .iter()
+            .copied()
+            .filter(|id| !seen.contains(id))
+            .collect();
+        rest.sort_unstable();
+        ids.extend(rest);
+        ids
     }
 
     pub fn set_dict(&mut self, dict: Dict, active_group_index: i64) {
@@ -193,30 +254,44 @@ impl DictSession {
         }
     }
 
-    pub fn apply_search(&mut self, code: &str, word: &str, method: &str) {
+    pub fn apply_search(
+        &mut self,
+        code: &str,
+        word: &str,
+        method: &str,
+        use_regex: bool,
+    ) -> Result<(), String> {
+        // 正则先编译，失败时不改当前列表
+        let code_re = compile_search_regex(code, use_regex)?;
+        let word_re = compile_search_regex(word, use_regex)?;
         self.selection.clear();
         self.active_group_index = -1;
         if code.is_empty() && word.is_empty() {
             self.last_view_mode = ViewMode::All;
             self.rebuild_all_view();
             self.bump();
-            return;
+            return Ok(());
         }
         self.last_view_mode = ViewMode::Search {
             code: code.to_string(),
             word: word.to_string(),
             method: method.to_string(),
+            regex: use_regex,
         };
         self.view.clear();
         self.view_word_count = 0;
-        let Some(dict) = self.dict.as_ref() else { return };
+        let Some(dict) = self.dict.as_ref() else {
+            return Ok(());
+        };
 
         let matches = |w: &Word| -> bool {
+            let code_hit = search_field_hit(&w.code, code, code_re.as_ref());
+            let word_hit = search_field_hit(&w.word, word, word_re.as_ref());
             match method {
-                "code" => w.code.contains(code),
-                "phrase" => w.word.contains(word),
-                "both" => w.code.contains(code) && w.word.contains(word),
-                _ => w.code.contains(code) || w.word.contains(word),
+                "code" => code_hit,
+                "phrase" => word_hit,
+                "both" => code_hit && word_hit,
+                _ => code_hit || word_hit,
             }
         };
 
@@ -266,6 +341,7 @@ impl DictSession {
             }
         }
         self.bump();
+        Ok(())
     }
 
     pub fn apply_length_filter(&mut self, length: usize) {
@@ -739,6 +815,8 @@ impl DictSession {
     /// `min_score`：0=全部, 1=至少单侧首位, 2=双侧首位。
     /// `exclude_groups`：这些分组名不列入结果。
     /// `title_kind`：列表分组标题前缀（如「两词」「词+字」「可拆分」）。
+    /// `code_candidates`：语料中各编码的候选词面，用于标注本词是否重码及重码是什么。
+    /// `same_code_mode`：`any` 不限，`has` 仅有重码，`none` 仅无重码。
     pub fn apply_compound_split(
         &mut self,
         indicators: &AHashMap<String, String>,
@@ -746,6 +824,8 @@ impl DictSession {
         scores: &AHashMap<String, u8>,
         exclude_groups: &AHashSet<String>,
         title_kind: &str,
+        code_candidates: &AHashMap<String, Vec<String>>,
+        same_code_mode: &str,
     ) {
         self.selection.clear();
         self.active_group_index = -1;
@@ -762,10 +842,23 @@ impl DictSession {
             if score < min_score {
                 return;
             }
-            let ind = indicators
+            // 用当前行自己的编码判断是否重码，避免同词面不同码时筛错
+            let (_, _, others) = crate::analyze::same_code_info(code_candidates, &w.code, &w.word);
+            let has_same = !others.is_empty();
+            if same_code_mode == "has" && !has_same {
+                return;
+            }
+            if same_code_mode == "none" && has_same {
+                return;
+            }
+            let base = indicators
                 .get(w.word.as_str())
                 .cloned()
                 .unwrap_or_else(|| default_ind.to_string());
+            let ind = format!(
+                "{base}{}",
+                same_code_suffix(code_candidates, &w.code, &w.word)
+            );
             hits.push((og, oi, w.id, ind));
         };
 
@@ -778,11 +871,16 @@ impl DictSession {
                     push_if(w, Some(gi), wi, &g.group_name, &mut hits);
                 }
             }
-            let title = match min_score {
+            let mut title = match min_score {
                 2 => format!("{title_kind} · 双首位"),
                 1 => format!("{title_kind} · 含首位"),
                 _ => title_kind.to_string(),
             };
+            match same_code_mode {
+                "has" => title.push_str(" · 有重码"),
+                "none" => title.push_str(" · 无重码"),
+                _ => {}
+            }
             self.view.push(ViewRef::Header {
                 group_id: 777_777,
                 group_index: 0,
@@ -904,6 +1002,18 @@ impl DictSession {
         for r in &self.view {
             if let ViewRef::Word { word_id, .. } = r {
                 self.selection.insert(*word_id);
+            }
+        }
+        self.bump();
+    }
+
+    /// 反选当前列表：已选的取消，未选的勾上。不在当前列表里的选中项保持不变。
+    pub fn select_invert(&mut self) {
+        for r in &self.view {
+            if let ViewRef::Word { word_id, .. } = r {
+                if !self.selection.remove(word_id) {
+                    self.selection.insert(*word_id);
+                }
             }
         }
         self.bump();
@@ -1378,5 +1488,51 @@ impl AppState {
             "tool" => &inner.tool_session,
             _ => &inner.main_session,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dict::Dict;
+
+    #[test]
+    fn select_invert_flips_current_view() {
+        let dict = Dict::parse_yaml(
+            "---\nname: t\n...\n中国\tkhlg\t10\n人民\twnaa\t20\n",
+            "t.dict.yaml",
+            "",
+            false,
+        )
+        .unwrap();
+        let id0 = dict.words[0].id;
+        let id1 = dict.words[1].id;
+        let mut s = DictSession::default();
+        s.set_dict(dict, -1);
+        s.selection.insert(id0);
+        s.select_invert();
+        assert!(!s.selection.contains(&id0));
+        assert!(s.selection.contains(&id1));
+        assert_eq!(s.selection.len(), 1);
+    }
+
+    #[test]
+    fn regex_search_matches_code_and_word() {
+        let dict = Dict::parse_yaml(
+            "---\nname: t\n...\n中国\tkhlg\t10\n人民\twnaa\t20\n中华\tkdwx\t30\n",
+            "t.dict.yaml",
+            "",
+            false,
+        )
+        .unwrap();
+        let mut s = DictSession::default();
+        s.set_dict(dict, -1);
+        s.apply_search(r"^kh", "", "code", true).unwrap();
+        assert_eq!(s.view_word_count, 1);
+        s.apply_search("", r"^中.", "phrase", true).unwrap();
+        assert_eq!(s.view_word_count, 2);
+        let err = s.apply_search("(", "", "code", true).unwrap_err();
+        assert!(err.contains("正则无效"));
+        assert_eq!(s.view_word_count, 2);
     }
 }

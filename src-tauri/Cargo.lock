@@ -4957,7 +4957,7 @@ dependencies = [
 
 [[package]]
 name = "wubi-dict-editor-tauri"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "ahash",
  "base64 0.22.1",
@@ -4966,6 +4966,7 @@ dependencies = [
  "hostname",
  "memchr",
  "rand 0.9.5",
+ "regex",
  "reqwest 0.12.28",
  "serde",
  "serde_json",

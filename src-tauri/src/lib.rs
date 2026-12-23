@@ -1,5 +1,6 @@
 mod analyze;
 mod api;
+mod batch_replace;
 mod commands;
 mod common_chars;
 mod config;
@@ -254,9 +255,12 @@ pub fn run() {
             commands::select_all,
             commands::select_group,
             commands::select_clear,
+            commands::select_invert,
             commands::get_selected_word_ids,
             commands::add_word,
             commands::update_word,
+            commands::preview_batch_replace,
+            commands::apply_batch_replace,
             commands::delete_word,
             commands::delete_selected,
             commands::move_word,
@@ -298,6 +302,7 @@ pub fn run() {
             commands::api_request,
             commands::upload_selected_words,
             commands::update_extra_dict,
+            commands::extra_word_add,
             commands::extra_word_modify,
             commands::extra_words_delete,
             commands::sync_compare_remote,
@@ -788,12 +793,12 @@ mod tests {
             let slice_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
             let t0 = Instant::now();
-            session.apply_search("abc", "", "code");
+            session.apply_search("abc", "", "code", false).unwrap();
             let search_code_ms = t0.elapsed().as_secs_f64() * 1000.0;
             let search_code_hits = session.view_word_count;
 
             let t0 = Instant::now();
-            session.apply_search("", "的是", "phrase");
+            session.apply_search("", "的是", "phrase", false).unwrap();
             let search_word_ms = t0.elapsed().as_secs_f64() * 1000.0;
             let search_word_hits = session.view_word_count;
 

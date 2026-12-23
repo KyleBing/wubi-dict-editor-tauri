@@ -10,6 +10,7 @@ use crate::analyze::{
     analyze_compound_splits, compound_indicator, filter_hits_by_kind, CompoundAnalysisReport,
     SPLIT_KIND_TWO_WORDS, SPLIT_KIND_WORD_CHAR,
 };
+use crate::batch_replace::{apply_batch_changes, plan_batch_replace, BatchReplacePreview};
 use crate::api::{self, ApiResponse};
 use crate::config::{
     self, apply_rime, get_app_config_dir, get_rime_config_dir, get_rime_exec_dir,
@@ -400,17 +401,19 @@ pub async fn search_words(
     session: String,
     code: String,
     word: String,
+    regex: Option<bool>,
 ) -> Result<SessionMeta, String> {
     let inner = state.inner.clone();
+    let use_regex = regex.unwrap_or(false);
     tokio::task::spawn_blocking(move || {
         let mut guard = inner.lock().unwrap();
         let method = guard.config.search_method.clone();
         let s = AppState::session_mut(&mut guard, &session);
-        s.apply_search(&code, &word, &method);
-        s.meta()
+        s.apply_search(&code, &word, &method, use_regex)?;
+        Ok(s.meta())
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -480,6 +483,14 @@ pub fn select_clear(state: State<'_, AppState>, session: String) -> SessionMeta 
 }
 
 #[tauri::command]
+pub fn select_invert(state: State<'_, AppState>, session: String) -> SessionMeta {
+    let mut guard = state.inner.lock().unwrap();
+    let s = AppState::session_mut(&mut guard, &session);
+    s.select_invert();
+    s.meta()
+}
+
+#[tauri::command]
 pub fn get_selected_word_ids(state: State<'_, AppState>, session: String) -> Vec<u64> {
     let guard = state.inner.lock().unwrap();
     let s = AppState::session_ref(&guard, &session);
@@ -527,6 +538,210 @@ pub fn update_word(
     dict.update_word(id, word, code, priority, note);
     s.bump();
     Ok(s.meta())
+}
+
+fn batch_replace_selected_only(scope: Option<&str>) -> Result<bool, String> {
+    match scope.unwrap_or("all") {
+        "all" | "" => Ok(false),
+        "selected" => Ok(true),
+        _ => Err("请选择应用于全部或选中词条".to_string()),
+    }
+}
+
+fn batch_replace_plan(
+    state: &AppState,
+    session: &str,
+    field: &str,
+    pattern: &str,
+    replacement: &str,
+    ignore_case: bool,
+    replace_all: bool,
+    selected_only: bool,
+    use_regex: bool,
+) -> Result<(BatchReplacePreview, Vec<crate::batch_replace::BatchReplaceChange>), String> {
+    let guard = state.inner.lock().unwrap();
+    let s = AppState::session_ref(&guard, session);
+    let dict = s.dict.as_ref().ok_or("未载入码表")?;
+    let ids = s.replace_target_ids(selected_only);
+    if selected_only && ids.is_empty() {
+        return Err("未选中词条".to_string());
+    }
+    plan_batch_replace(
+        dict,
+        &ids,
+        field,
+        pattern,
+        replacement,
+        ignore_case,
+        replace_all,
+        use_regex,
+    )
+}
+
+/// 预览正则替换，不改码表。scope 为 all（当前列表）或 selected（选中词条）。
+#[tauri::command]
+pub fn preview_batch_replace(
+    state: State<'_, AppState>,
+    session: String,
+    field: String,
+    pattern: String,
+    replacement: String,
+    ignore_case: Option<bool>,
+    replace_all: Option<bool>,
+    scope: Option<String>,
+    regex: Option<bool>,
+) -> Result<BatchReplacePreview, String> {
+    let selected_only = batch_replace_selected_only(scope.as_deref())?;
+    let (preview, _) = batch_replace_plan(
+        &state,
+        &session,
+        &field,
+        &pattern,
+        &replacement,
+        ignore_case.unwrap_or(false),
+        replace_all.unwrap_or(true),
+        selected_only,
+        regex.unwrap_or(false),
+    )?;
+    Ok(preview)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchReplaceApplyResult {
+    pub changed: usize,
+    pub meta: SessionMeta,
+}
+
+/// 对当前列表或选中词条做正则替换。管理员处理扩展词库时同步线上。
+#[tauri::command]
+pub async fn apply_batch_replace(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session: String,
+    field: String,
+    pattern: String,
+    replacement: String,
+    ignore_case: Option<bool>,
+    replace_all: Option<bool>,
+    scope: Option<String>,
+    regex: Option<bool>,
+) -> Result<BatchReplaceApplyResult, String> {
+    let ignore_case = ignore_case.unwrap_or(false);
+    let replace_all = replace_all.unwrap_or(true);
+    let selected_only = batch_replace_selected_only(scope.as_deref())?;
+    let (preview, changes) = batch_replace_plan(
+        &state,
+        &session,
+        &field,
+        &pattern,
+        &replacement,
+        ignore_case,
+        replace_all,
+        selected_only,
+        regex.unwrap_or(false),
+    )?;
+    if changes.is_empty() {
+        let guard = state.inner.lock().unwrap();
+        let meta = AppState::session_ref(&guard, &session).meta();
+        return Ok(BatchReplaceApplyResult { changed: 0, meta });
+    }
+
+    let sync_online = {
+        let guard = state.inner.lock().unwrap();
+        let s = AppState::session_ref(&guard, &session);
+        let is_extra = s
+            .dict
+            .as_ref()
+            .map(|d| d.file_name == EXTRA_DICT_FILE_NAME)
+            .unwrap_or(false);
+        is_extra && user_is_admin(&guard.config.user_info)
+    };
+
+    if sync_online {
+        let (base_url, user_info) = {
+            let guard = state.inner.lock().unwrap();
+            (guard.config.base_url.clone(), guard.config.user_info.clone())
+        };
+        for c in &changes {
+            let cat_id = {
+                let guard = state.inner.lock().unwrap();
+                let d = AppState::session_ref(&guard, &session)
+                    .dict
+                    .as_ref()
+                    .ok_or("未载入码表")?;
+                let mut found = None;
+                for g in &d.groups {
+                    if g.dict.iter().any(|w| w.id == c.id) {
+                        found = Some(g.id);
+                        break;
+                    }
+                }
+                found.ok_or_else(|| format!("找不到词条 {} 所属分类", c.id))?
+            };
+            let body = json!({
+                "id": c.id,
+                "word": c.word,
+                "code": c.code,
+                "priority": parse_priority_i64(&c.priority),
+                "comment": c.note,
+                "category_id": cat_id,
+                "up": 0,
+                "down": 0,
+            });
+            let res = api::request_json(
+                &state.http,
+                Method::PUT,
+                &base_url,
+                "word/modify",
+                user_info.as_ref(),
+                None,
+                Some(&body),
+            )
+            .await
+            .map_err(|e| e.message)?;
+            handle_renewed(&app, &state, &res);
+            if !res.success {
+                return Err(if res.message.is_empty() {
+                    format!("线上修改失败（已处理到词条 {}）", c.id)
+                } else {
+                    res.message
+                });
+            }
+        }
+    }
+
+    let (cfg, yaml, save_extra, meta) = {
+        let mut guard = state.inner.lock().unwrap();
+        let cfg = guard.config.clone();
+        let s = AppState::session_mut(&mut guard, &session);
+        let (save_extra, yaml) = {
+            let dict = s.dict.as_mut().ok_or("未载入码表")?;
+            apply_batch_changes(dict, &changes);
+            let save_extra = dict.file_name == EXTRA_DICT_FILE_NAME && sync_online;
+            let yaml = if save_extra {
+                dict.serialize_yaml()
+            } else {
+                String::new()
+            };
+            (save_extra, yaml)
+        };
+        // 保留当前搜索/筛选列表，只刷新词条内容
+        s.bump();
+        (cfg, yaml, save_extra, s.meta())
+    };
+    if save_extra {
+        fs::write(get_rime_config_dir(&cfg).join(EXTRA_DICT_FILE_NAME), yaml)
+            .map_err(|e| format!("保存本地扩展词库失败: {e}"))?;
+        if cfg.auto_deploy_on_save || cfg.auto_deploy_on_edit {
+            let _ = apply_rime(&cfg);
+        }
+    }
+    let _ = preview;
+    Ok(BatchReplaceApplyResult {
+        changed: changes.len(),
+        meta,
+    })
 }
 
 #[tauri::command]
@@ -707,6 +922,7 @@ pub struct CompoundAnalyzeResult {
 /// `min_score`: 0=不限首位, 1=至少单侧首位, 2=双侧首位。
 /// `split_kind`: `twoWords` | `wordChar` | `all`（默认 all）。
 /// `exclude_group_names`: 这些分组不作为被拆分对象（仍计入语料）。
+/// `same_code`: `any` 不限重码, `has` 仅有重码, `none` 仅无重码。
 #[tauri::command]
 pub async fn analyze_compound_entries(
     state: State<'_, AppState>,
@@ -714,10 +930,16 @@ pub async fn analyze_compound_entries(
     min_score: Option<u8>,
     split_kind: Option<String>,
     exclude_group_names: Option<Vec<String>>,
+    same_code: Option<String>,
 ) -> Result<CompoundAnalyzeResult, String> {
     let min_score = min_score.unwrap_or(0).min(2);
     let split_kind = split_kind.unwrap_or_else(|| "all".to_string());
     let exclude_group_names = exclude_group_names.unwrap_or_default();
+    let same_code = match same_code.unwrap_or_default().as_str() {
+        "has" => "has".to_string(),
+        "none" => "none".to_string(),
+        _ => "any".to_string(),
+    };
     let inner = state.inner.clone();
     tokio::task::spawn_blocking(move || -> Result<CompoundAnalyzeResult, String> {
         let (cfg, main_opt, current_opt) = {
@@ -766,7 +988,15 @@ pub async fn analyze_compound_entries(
         };
         let mut guard = inner.lock().unwrap();
         let s = AppState::session_mut(&mut guard, &session);
-        s.apply_compound_split(&indicators, min_score, &scores, &exclude_set, title_kind);
+        s.apply_compound_split(
+            &indicators,
+            min_score,
+            &scores,
+            &exclude_set,
+            title_kind,
+            &report.code_candidates,
+            &same_code,
+        );
         let meta = s.meta();
         Ok(CompoundAnalyzeResult { report, meta })
     })
@@ -2462,6 +2692,96 @@ fn user_is_admin(user_info: &Option<Value>) -> bool {
 
 fn parse_priority_i64(s: &str) -> i64 {
     s.trim().parse::<i64>().unwrap_or(0)
+}
+
+/// 管理员：添加扩展词库词条（先写线上，再按返回 id 写入本地并保存）
+#[tauri::command]
+pub async fn extra_word_add(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    word: String,
+    code: String,
+    priority: String,
+    note: String,
+) -> Result<SessionMeta, String> {
+    let (base_url, user_info, category_id, group_index) = {
+        let g = state.inner.lock().unwrap();
+        if !user_is_admin(&g.config.user_info) {
+            return Err("需要管理员权限".to_string());
+        }
+        let s = &g.main_session;
+        let d = s.dict.as_ref().ok_or("未载入码表")?;
+        if d.file_name != EXTRA_DICT_FILE_NAME {
+            return Err("仅扩展词库支持线上添加".to_string());
+        }
+        if !d.is_group_mode || s.active_group_index < 0 {
+            return Err("请先选择分类再添加".to_string());
+        }
+        let gi = s.active_group_index as usize;
+        let group = d.groups.get(gi).ok_or("找不到当前分类")?;
+        (
+            g.config.base_url.clone(),
+            g.config.user_info.clone(),
+            group.id,
+            s.active_group_index,
+        )
+    };
+
+    let body = json!({
+        "word": word,
+        "code": code,
+        "priority": parse_priority_i64(&priority),
+        "comment": note,
+        "category_id": category_id,
+        "up": 0,
+        "down": 0,
+    });
+    let res = api::request_json(
+        &state.http,
+        Method::POST,
+        &base_url,
+        "word/add",
+        user_info.as_ref(),
+        None,
+        Some(&body),
+    )
+    .await
+    .map_err(|e| e.message)?;
+    handle_renewed(&app, &state, &res);
+    if !res.success {
+        return Err(if res.message.is_empty() {
+            "线上添加失败".to_string()
+        } else {
+            res.message
+        });
+    }
+    let remote_id = res
+        .data
+        .get("id")
+        .and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|n| n as u64)))
+        .ok_or_else(|| "线上添加成功但未返回词条 id".to_string())?;
+
+    let (cfg, yaml, meta) = {
+        let mut g = state.inner.lock().unwrap();
+        let cfg = g.config.clone();
+        let s = &mut g.main_session;
+        {
+            let d = s.dict.as_mut().ok_or("未载入码表")?;
+            d.add_new_word_with_id(Some(remote_id), word, code, priority, note, group_index);
+        }
+        s.selection.clear();
+        s.rebuild_all_view();
+        s.bump();
+        let yaml = s.dict.as_ref().unwrap().serialize_yaml();
+        let meta = s.meta();
+        (cfg, yaml, meta)
+    };
+    fs::write(get_rime_config_dir(&cfg).join(EXTRA_DICT_FILE_NAME), yaml)
+        .map_err(|e| format!("保存本地扩展词库失败: {e}"))?;
+    if cfg.auto_deploy_on_save || cfg.auto_deploy_on_add {
+        let _ = apply_rime(&cfg);
+    }
+    Ok(meta)
 }
 
 /// 管理员：修改扩展词库词条（先改线上，再改本地并保存）

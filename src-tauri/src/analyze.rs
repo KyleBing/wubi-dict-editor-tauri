@@ -53,6 +53,12 @@ pub struct CompoundHit {
     pub first_rank_score: u8,
     /// `twoWords` | `wordChar`
     pub split_kind: String,
+    /// 本词在该编码候选中的名次（从 1 起；不在候选中为 0）
+    pub same_code_rank: usize,
+    /// 该编码候选总数（按词面去重）
+    pub same_code_total: usize,
+    /// 与本词同码的其它词面，按候选顺序
+    pub same_code_words: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -76,9 +82,14 @@ pub struct CompoundAnalysisReport {
     pub none_first_count: usize,
     /// 当前打开码表中的命中词面数（任一拆分方式）
     pub current_hit_count: usize,
+    /// 当前打开码表命中里，编码存在其它词面的条数
+    pub current_same_code_count: usize,
     /// 本次排除的分组名
     pub excluded_groups: Vec<String>,
     pub hits: Vec<CompoundHit>,
+    /// 编码 → 候选词面（候选顺序，按词面去重）；仅分析过程使用
+    #[serde(skip)]
+    pub code_candidates: AHashMap<String, Vec<String>>,
 }
 
 struct CorpusEntry {
@@ -192,13 +203,16 @@ fn collect_entries(dict: &Dict, file_name: &str, seq_base: &mut usize, out: &mut
     }
 }
 
-fn build_first_rank_codes(entries: &[CorpusEntry], by_weight: bool) -> AHashMap<String, String> {
-    // code -> first word
+/// 按 Rime 候选顺序排出每个编码的词面（同词面只保留最先出现的一条）。
+fn build_code_candidates(
+    entries: &[CorpusEntry],
+    by_weight: bool,
+) -> AHashMap<String, Vec<String>> {
     let mut by_code: AHashMap<&str, Vec<usize>> = AHashMap::new();
     for (i, e) in entries.iter().enumerate() {
         by_code.entry(e.code.as_str()).or_default().push(i);
     }
-    let mut first_of_code: AHashMap<String, String> = AHashMap::with_capacity(by_code.len());
+    let mut out: AHashMap<String, Vec<String>> = AHashMap::with_capacity(by_code.len());
     for (code, mut idxs) in by_code {
         if by_weight {
             idxs.sort_by(|&a, &b| {
@@ -210,11 +224,83 @@ fn build_first_rank_codes(entries: &[CorpusEntry], by_weight: bool) -> AHashMap<
         } else {
             idxs.sort_by(|&a, &b| entries[a].seq.cmp(&entries[b].seq));
         }
-        if let Some(&i) = idxs.first() {
-            first_of_code.insert(code.to_string(), entries[i].word.clone());
+        let mut words = Vec::new();
+        let mut seen = AHashSet::new();
+        for i in idxs {
+            if seen.insert(entries[i].word.as_str()) {
+                words.push(entries[i].word.clone());
+            }
+        }
+        out.insert(code.to_string(), words);
+    }
+    out
+}
+
+fn first_rank_from_candidates(
+    candidates: &AHashMap<String, Vec<String>>,
+) -> AHashMap<String, String> {
+    let mut first_of_code = AHashMap::with_capacity(candidates.len());
+    for (code, words) in candidates {
+        if let Some(w) = words.first() {
+            first_of_code.insert(code.clone(), w.clone());
         }
     }
     first_of_code
+}
+
+/// 查出 `word` 在 `code` 下的名次、候选总数，以及其它同码词面。
+pub fn same_code_info(
+    candidates: &AHashMap<String, Vec<String>>,
+    code: &str,
+    word: &str,
+) -> (usize, usize, Vec<String>) {
+    let Some(list) = candidates.get(code) else {
+        return (0, 0, Vec::new());
+    };
+    let total = list.len();
+    let rank = list
+        .iter()
+        .position(|w| w == word)
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let others = list
+        .iter()
+        .filter(|w| w.as_str() != word)
+        .cloned()
+        .collect();
+    (rank, total, others)
+}
+
+const SAME_CODE_LIST_CAP: usize = 12;
+
+fn join_same_code_words(words: &[String]) -> String {
+    if words.len() <= SAME_CODE_LIST_CAP {
+        words.join("、")
+    } else {
+        format!(
+            "{} 等{}",
+            words[..SAME_CODE_LIST_CAP].join("、"),
+            words.len()
+        )
+    }
+}
+
+/// 列表后缀：` · 无重码` 或 ` · #2/3 重码 甲、乙`
+pub fn same_code_suffix(
+    candidates: &AHashMap<String, Vec<String>>,
+    code: &str,
+    word: &str,
+) -> String {
+    let (rank, total, others) = same_code_info(candidates, code, word);
+    if others.is_empty() {
+        return " · 无重码".to_string();
+    }
+    let list = join_same_code_words(&others);
+    if rank > 0 && total > 0 {
+        format!(" · #{rank}/{total} 重码 {list}")
+    } else {
+        format!(" · 重码 {list}")
+    }
 }
 
 fn build_word_code_index(
@@ -361,6 +447,7 @@ pub fn analyze_compound_splits(
     let mut seq = 0usize;
     let mut by_weight = main_header.contains("sort: by_weight");
     let mut loaded_labels: Vec<String> = Vec::new();
+    let mut loaded_files: AHashSet<String> = AHashSet::new();
 
     for fname in &file_names {
         // 优先用内存中的当前表 / 主表
@@ -373,6 +460,7 @@ pub fn analyze_compound_splits(
             }
             collect_entries(d, fname, &mut seq, &mut entries);
             loaded_labels.push(get_label_name_from_file_name(fname));
+            loaded_files.insert(fname.clone());
             continue;
         }
         let path = rime_dir.join(fname);
@@ -391,11 +479,15 @@ pub fn analyze_compound_splits(
         }
         collect_entries(&d, fname, &mut seq, &mut entries);
         loaded_labels.push(get_label_name_from_file_name(fname));
+        loaded_files.insert(fname.clone());
     }
 
     let corpus_entry_count = entries.len();
-    let first_of_code = build_first_rank_codes(&entries, by_weight);
-    let word_index = build_word_code_index(&entries, &first_of_code);
+    let mut code_candidates = build_code_candidates(&entries, by_weight);
+    let word_index = {
+        let first_of_code = first_rank_from_candidates(&code_candidates);
+        build_word_code_index(&entries, &first_of_code)
+    };
     let corpus_word_count = word_index.len();
 
     // 扫描语料中所有 ≥3 字词条（按词面去重；排除分组不占 seen，便于同词在其它组仍可被扫到）
@@ -422,6 +514,8 @@ pub fn analyze_compound_splits(
                 continue;
             };
             best_any = Some(best_any.map_or(score, |b| b.max(score)));
+            let (same_code_rank, same_code_total, same_code_words) =
+                same_code_info(&code_candidates, &e.code, &e.word);
             hits.push(CompoundHit {
                 word: e.word.clone(),
                 code: e.code.clone(),
@@ -431,10 +525,30 @@ pub fn analyze_compound_splits(
                 right,
                 first_rank_score: score,
                 split_kind: kind.as_str().to_string(),
+                same_code_rank,
+                same_code_total,
+                same_code_words,
             });
         }
         if let Some(score) = best_any {
             split_by_word.insert(e.word.clone(), score);
+        }
+    }
+
+    // 当前表若不在语料词库中，仍并入候选，保证列表上的重码按当前表编码可查
+    if let Some(d) = current_dict {
+        if !loaded_files.contains(&d.file_name) {
+            if d.header.contains("sort: by_weight") {
+                by_weight = true;
+            }
+            collect_entries(d, &d.file_name, &mut seq, &mut entries);
+            code_candidates = build_code_candidates(&entries, by_weight);
+            for hit in &mut hits {
+                let (rank, total, words) = same_code_info(&code_candidates, &hit.code, &hit.word);
+                hit.same_code_rank = rank;
+                hit.same_code_total = total;
+                hit.same_code_words = words;
+            }
         }
     }
 
@@ -458,21 +572,26 @@ pub fn analyze_compound_splits(
     let one_first_count = hits.iter().filter(|h| h.first_rank_score == 1).count();
     let none_first_count = hits.iter().filter(|h| h.first_rank_score == 0).count();
 
-    // 当前打开码表中「词面可拆分」的条数（跳过排除分组）
-    let current_hit_count = match current_dict {
-        None => 0,
+    // 当前打开码表中「词面可拆分」的条数，以及其中有重码的条数（跳过排除分组）
+    let (current_hit_count, current_same_code_count) = match current_dict {
+        None => (0, 0),
         Some(d) => {
             let mut n = 0usize;
+            let mut same_n = 0usize;
             let mut seen = AHashSet::new();
-            let mut count_word = |w: &str| {
-                if w.chars().count() < MIN_SCAN_LEN {
+            let mut count_word = |w: &crate::dict::Word| {
+                if w.word.chars().count() < MIN_SCAN_LEN {
                     return;
                 }
-                if !seen.insert(w.to_string()) {
+                if !seen.insert(w.word.clone()) {
                     return;
                 }
-                if split_by_word.contains_key(w) {
+                if split_by_word.contains_key(&w.word) {
                     n += 1;
+                    let (_, _, others) = same_code_info(&code_candidates, &w.code, &w.word);
+                    if !others.is_empty() {
+                        same_n += 1;
+                    }
                 }
             };
             if d.is_group_mode {
@@ -481,15 +600,15 @@ pub fn analyze_compound_splits(
                         continue;
                     }
                     for w in &g.dict {
-                        count_word(&w.word);
+                        count_word(w);
                     }
                 }
             } else {
                 for w in &d.words {
-                    count_word(&w.word);
+                    count_word(w);
                 }
             }
-            n
+            (n, same_n)
         }
     };
 
@@ -509,8 +628,10 @@ pub fn analyze_compound_splits(
         one_first_count,
         none_first_count,
         current_hit_count,
+        current_same_code_count,
         excluded_groups,
         hits,
+        code_candidates,
     })
 }
 
@@ -617,6 +738,20 @@ columns:
     }
 
     #[test]
+    fn test_same_code_suffix_caps_long_list() {
+        let mut candidates = AHashMap::new();
+        let mut words = vec!["主词".to_string()];
+        for i in 0..14 {
+            words.push(format!("重{i}"));
+        }
+        candidates.insert("abcd".into(), words);
+        let suffix = same_code_suffix(&candidates, "abcd", "主词");
+        assert!(suffix.starts_with(" · #1/15 重码 "));
+        assert!(suffix.contains("等14"));
+        assert!(!suffix.contains("重13"));
+    }
+
+    #[test]
     fn test_analyze_compound_with_temp_dicts() {
         let dir = std::env::temp_dir().join(format!(
             "wubi-compound-test-{}",
@@ -633,6 +768,7 @@ columns:
 中国\tkk\t90\n\
 人民\tnw\t80\n\
 中国人民\tkknw\t50\n\
+中华人民\tkknw\t40\n\
 无法拆分词\tabcd\t10\n";
         let user = "---\nname: user\n...\n\
 共和国\tddd\t20\n\
@@ -647,6 +783,22 @@ columns:
         assert!(report.hits.iter().any(|h| h.word == "中国人民" && h.first_rank_score == 2));
         assert!(report.hits.iter().any(|h| h.word == "人民共和国"));
         assert!(!report.hits.iter().any(|h| h.word == "无法拆分词"));
+        let hit = report
+            .hits
+            .iter()
+            .find(|h| h.word == "中国人民")
+            .expect("中国人民");
+        assert_eq!(hit.same_code_rank, 1);
+        assert_eq!(hit.same_code_total, 2);
+        assert_eq!(hit.same_code_words, vec!["中华人民".to_string()]);
+        assert_eq!(
+            same_code_suffix(&report.code_candidates, "kknw", "中国人民"),
+            " · #1/2 重码 中华人民"
+        );
+        assert_eq!(
+            same_code_suffix(&report.code_candidates, "nwddd", "人民共和国"),
+            " · 无重码"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
