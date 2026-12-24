@@ -171,6 +171,35 @@ html.theme-dark .rp-tab.active {
   min-height: 0;
   overflow-y: auto;
 }
+/* 右侧工具内容区及内部列表使用细滚动条 */
+.rp-tab-body,
+.rp-exclude-chips,
+.rp-corpus-list {
+  scrollbar-width: thin;
+}
+.rp-tab-body::-webkit-scrollbar,
+.rp-exclude-chips::-webkit-scrollbar,
+.rp-corpus-list::-webkit-scrollbar {
+  width: 3px;
+}
+.rp-tab-body::-webkit-scrollbar-thumb,
+.rp-exclude-chips::-webkit-scrollbar-thumb,
+.rp-corpus-list::-webkit-scrollbar-thumb {
+  border: none;
+  background-color: #d6d6d6;
+}
+html.theme-dark .rp-tab-body::-webkit-scrollbar-thumb,
+html.theme-dark .rp-exclude-chips::-webkit-scrollbar-thumb,
+html.theme-dark .rp-corpus-list::-webkit-scrollbar-thumb {
+  background-color: #383838;
+}
+@media (prefers-color-scheme: dark) {
+  html.theme-auto .rp-tab-body::-webkit-scrollbar-thumb,
+  html.theme-auto .rp-exclude-chips::-webkit-scrollbar-thumb,
+  html.theme-auto .rp-corpus-list::-webkit-scrollbar-thumb {
+    background-color: #383838;
+  }
+}
 .rp-tab-action {
   display: flex;
   justify-content: flex-end;
@@ -293,7 +322,8 @@ html.theme-dark .rp-tab.active {
 }
 .rp-compound-stats {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  /* 右侧面板较窄，统计数字按两列排布 */
+  grid-template-columns: repeat(2, 1fr);
   gap: 6px;
   margin-bottom: 8px;
 }

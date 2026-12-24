@@ -1,6 +1,6 @@
 [package]
 name = "wubi-dict-editor-tauri"
-version = "2.0.2"
+version = "2.0.3"
 description = "五笔码表管理工具"
 authors = ["KyleBing <kylebing@163.com>"]
 edition = "2021"

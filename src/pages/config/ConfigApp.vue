@@ -486,7 +486,7 @@
               </div>
               <div class="about-row">
                 <span class="about-key">交流群（QQ）</span>
-                <span class="about-val about-mono">1064664481</span>
+                <span class="about-val about-mono">878750538</span>
               </div>
               <div class="about-row">
                 <span class="about-key">配置目录</span>
@@ -627,7 +627,7 @@ function resolveCategory(tab) {
 const config = ref(JSON.parse(JSON.stringify(DEFAULT_CONFIG)))
 const configLoaded = ref(false)
 const activeCategory = ref(resolveCategory(new URLSearchParams(window.location.search).get('tab')))
-const appVersion = ref('2.0.2')
+const appVersion = ref('2.0.3')
 const tauriVersion = ref('')
 const updateChecking = ref(false)
 const updateResult = ref(null)

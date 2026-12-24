@@ -1,13 +1,13 @@
 {
   "name": "wubi-dict-editor-tauri",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "private": true,
   "type": "module",
   "author": {
     "name": "KyleBing",
     "email": "kylebing@163.com"
   },
-  "description": "五笔码表管理工具（Vue 3 + Rust + Tauri）",
+  "description": "五笔码表管理工具",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
