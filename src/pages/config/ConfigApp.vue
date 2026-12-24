@@ -627,7 +627,7 @@ function resolveCategory(tab) {
 const config = ref(JSON.parse(JSON.stringify(DEFAULT_CONFIG)))
 const configLoaded = ref(false)
 const activeCategory = ref(resolveCategory(new URLSearchParams(window.location.search).get('tab')))
-const appVersion = ref('2.0.3')
+const appVersion = ref('2.0.4')
 const tauriVersion = ref('')
 const updateChecking = ref(false)
 const updateResult = ref(null)
