@@ -4,9 +4,19 @@
 
 用于管理 [Rime](https://github.com/rime) 五笔词库的跨平台桌面工具，主要服务于 [rime-wubi86-jidian](https://github.com/KyleBing/rime-wubi86-jidian) 方案。
 
-本项目是 [wubi-dict-editor](https://github.com/KyleBing/wubi-dict-editor)（Electron）的 **Vue 3 + Rust + Tauri 2** 重写版，支持 `macOS`、`Windows`、`Linux`，**完全兼容旧版配置文件**。
-
+> **Vue 3 + Rust + Tauri 2** ，支持 `macOS`、`Windows`、`Linux` 
 > 交流群：[878750538](https://qm.qq.com/q/diB60IDijm)
+
+
+<img width="1404" height="912" alt="wubi-dict-editor-004-index" src="https://github.com/user-attachments/assets/de1ba250-ba62-4cd3-bdc6-d2d909245c4a" />
+
+<img width="1362" height="912" alt="wubi-dict-editor-002-分组-分析" src="https://github.com/user-attachments/assets/bb5c0a38-7dc3-4aaa-9b6d-4ccb9c6acae3" />
+<img width="1404" height="912" alt="wubi-dict-editor-003-分析-重码分析" src="https://github.com/user-attachments/assets/64f7c769-f18e-4ef9-8ad9-2c0b6bd4c5e9" />
+
+<img width="972" height="752" alt="wubi-dict-editor-005-设置" src="https://github.com/user-attachments/assets/b1995410-dcec-4b32-9dcf-bf054e04b6fa" />
+<img width="972" height="752" alt="wubi-dict-editor-006-设置-2" src="https://github.com/user-attachments/assets/214835d1-3a5b-4011-a0ab-0b3f2214b3a2" />
+
+
 
 ## 性能与体积（Apple M1 Pro，macOS arm64 实测）
 
